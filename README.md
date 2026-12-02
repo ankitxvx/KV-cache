@@ -1,233 +1,86 @@
-# PageForge — Production KV Cache for LLM Inference
+# PageForge: C++ KV cache for LLM inference
 
-A high-performance, **MoonCake-inspired** C++17 KV Cache system with **3-tier storage hierarchy** (GPU VRAM → CPU DRAM → NVMe SSD), CUDA PagedAttention kernels, continuous batching scheduler, and zero external dependencies.
+PageForge is a C++17 prototype for experimenting with how an LLM runtime stores and reuses attention key/value tensors. Its tiered-storage experiments are inspired by Mooncake. The main runnable path is a CPU-backed, paged cache that can append and read KV data, fork sequences with copy-on-write, and reuse cached token prefixes. The CLI and benchmarks use synthetic data; PageForge does not load models or generate text.
 
-## Architecture
+## What is implemented
 
-High-level view of the current implementation. Arrows show component usage; dashed arrows show server initialization.
+| Area | Current implementation |
+| --- | --- |
+| Core cache | [KVCacheManager](include/kvcache/cache_manager.h) manages sequences over a preallocated CPU block pool. Each sequence maps logical token positions to physical blocks. Forks initially share those blocks; writing to a shared block copies it as needed. |
+| Prefix reuse and eviction | [PrefixCache](src/prefix_cache.cpp) shares blocks for matching token prefixes. The core also provides [LRU, attention-score-based H2O, and sliding-window eviction](src/eviction_policy.cpp). |
+| Attention and data types | A [CPU paged-attention reference](src/attention.cpp), an [optional CUDA attention kernel](src/cuda/paged_attention.cu), and [FP32, FP16, and INT8 conversion utilities](src/quantization.cpp). These are library components, not an integrated model loop. |
+| Experimental runtime components | A [tier manager](src/tier_manager.cpp) for GPU, CPU, and memory-mapped SSD blocks, an [asynchronous transfer worker pool](src/transfer_engine.cpp), and a [batch scheduler](src/scheduler.cpp). The core cache does not use the tier manager, and the server does not schedule inference requests. |
 
-```mermaid
-flowchart TB
-    CLI["Interactive CLI / benchmarks"]
-    HTTP["HTTP monitoring server<br/>/health · /metrics · /v1/stats · /v1/config"]
+The runnable paths are separate:
 
-    subgraph CORE["Core KV cache API"]
-        CACHE["KVCacheManager<br/>Create · append · retrieve · fork · free"]
-        SEQ["Sequence + BlockTable<br/>Paged KV mapping / copy-on-write"]
-        POLICY["Prefix cache + eviction policies<br/>Prefix reuse / LRU / H2O / sliding window"]
-        POOL["BlockAllocator<br/>CPU memory pool"]
-        CACHE --> SEQ
-        CACHE --> POLICY
-        CACHE --> POOL
-        SEQ --> POOL
-    end
+- **CLI and benchmarks:** exercise the CPU-backed cache directly.
+- **Demo HTTP server:** initializes the tier manager, scheduler, and transfer engine, then reports their state. It does not serve models. Its demo settings are defined in [server/main.cpp](server/main.cpp), including disabled SSD storage; it does not read [config.json](config.json), which is an example.
 
-    subgraph TIERED["Tiered storage components"]
-        TRANSFER["TransferEngine<br/>Async transfer queue + worker threads"]
-        TIERS["TierManager<br/>Block placement / promotion / demotion / LRU"]
-        GPU["GPU VRAM — hot<br/>GpuAllocator / CUDA optional"]
-        CPU["CPU DRAM — warm<br/>BlockAllocator"]
-        SSD["NVMe SSD — cold<br/>SsdAllocator / memory-mapped file"]
-        TRANSFER -->|"copy blocks"| TIERS
-        TIERS --> GPU
-        TIERS --> CPU
-        TIERS --> SSD
-        GPU <-->|"transfer via TierManager"| CPU
-        CPU <-->|"transfer via TierManager"| SSD
-    end
+## Build and test
 
-    subgraph SUPPORT["Scheduling, compute and observability"]
-        SCHED["Scheduler<br/>Priority queue / prefill + decode batches"]
-        ATTENTION["Paged attention<br/>CPU reference + optional CUDA kernel"]
-        QUANT["Quantization utilities<br/>FP32 / FP16 / INT8 conversion"]
-        METRICS["MetricsRegistry + Logger<br/>Prometheus metrics / structured logs"]
-    end
+Requirements: CMake 3.16+, a C++17 compiler, and platform threads. The build detects the CUDA compiler automatically. For a CPU-only build on a machine with CUDA installed, add `-DCMAKE_CUDA_COMPILER=NOTFOUND` when configuring a fresh build directory.
 
-    CLI --> CACHE
-    HTTP -->|"read tier stats"| TIERS
-    HTTP -->|"read scheduler stats"| SCHED
-    HTTP -->|"export metrics"| METRICS
-    HTTP -.->|"initialize"| TRANSFER
-    TIERS -->|"record metrics / logs"| METRICS
-    TRANSFER -->|"record metrics / logs"| METRICS
-    SCHED -->|"record metrics / logs"| METRICS
-
-    classDef entry fill:#e0f2fe,stroke:#0284c7,color:#0c4a6e
-    classDef core fill:#eef2ff,stroke:#6366f1,color:#312e81
-    classDef storage fill:#dcfce7,stroke:#16a34a,color:#14532d
-    classDef support fill:#fff7ed,stroke:#ea580c,color:#7c2d12
-    class CLI,HTTP entry
-    class CACHE,SEQ,POLICY,POOL core
-    class TRANSFER,TIERS,GPU,CPU,SSD storage
-    class SCHED,ATTENTION,QUANT,METRICS support
+```sh
+cmake -S . -B out -DCMAKE_BUILD_TYPE=Release
+cmake --build out --config Release -j
+(cd out && ctest -C Release --output-on-failure)
 ```
 
-**Current integration boundaries:** The CLI uses the CPU-backed core cache API. The HTTP server initializes the tier manager, scheduler and transfer engine, but only serves monitoring/configuration endpoints; it does not run an inference loop. The core cache manager is not connected to the tier manager. Attention kernels and quantization utilities are available separately. GPU support is optional (the GPU allocator can use CPU emulation), and SSD storage is disabled in the server demo by default.
+The CPU test targets cover block allocation and mapping, sequence management, the cache manager, eviction, quantization, and prefix caching. A CUDA build also registers [a test comparing GPU attention outputs with the CPU reference](tests/test_paged_attention_cuda.cu). That test skips its GPU assertions when it cannot find a usable device or driver.
 
-## Features
+### Try the cache CLI
 
-| Feature | Description |
-|---------|-------------|
-| **3-Tier Storage** | GPU VRAM → CPU DRAM → NVMe SSD with automatic LRU promotion/demotion |
-| **CUDA PagedAttention** | GPU-accelerated attention with paged block table (Ada Lovelace optimized) |
-| **Transfer Engine** | Async thread pool for GPU↔CPU↔SSD data movement |
-| **Continuous Batching** | Dynamic batch management with priority scheduling and preemption |
-| **PagedAttention** | OS-inspired paged memory — near-zero fragmentation (<4%) |
-| **Copy-on-Write** | Efficient sequence forking for beam search |
-| **Eviction Policies** | LRU, H2O (Heavy Hitter), Sliding Window (StreamingLLM) |
-| **Quantization** | FP32 → FP16/INT8 with accuracy metrics (MAE, SQNR) |
-| **Prefix Caching** | Hash-based prefix sharing across sequences |
-| **HTTP API** | REST endpoints with Prometheus metrics |
-| **Structured Logging** | Thread-safe, level-filtered, file + console |
-| **Zero Dependencies** | Pure C++17 — CUDA optional |
+For a single-configuration build, run `./out/pageforge_cli` and enter:
 
-## Hardware Target
-
-Optimized for:
-- **GPU**: NVIDIA RTX 3050A (4GB GDDR6, Ada Lovelace, CC 8.9)
-- **RAM**: 24GB DDR5
-- **Storage**: 512GB NVMe SSD
-
-**Capacity** (FP16, 32 layers, 8 heads, 128 dim):
-| Tier | Storage | Tokens | Role |
-|------|---------|--------|------|
-| GPU  | 3 GB    | ~24K   | Active decode (hot) |
-| CPU  | 16 GB   | ~128K  | Recently used (warm) |
-| SSD  | 100 GB  | ~800K  | Long-context (cold) |
-| **Total** | **119 GB** | **~952K** | |
-
-## Quick Start
-
-### Build
-
-```bash
-mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-cmake --build .
+```text
+create 1
+append_n 1 32
+get 1 0 0
+fork 1 2
+append_n 2 1
+tokens 1
+tokens 2
+stats
+quit
 ```
 
-CUDA is auto-detected. If not found, builds in CPU-only mode.
+`append_n` supplies synthetic KV data across every layer. The token counts show that extending the fork does not change the original sequence. Run `help` for more commands, including a small throughput demonstration.
 
-### Run Tests
+### Try the monitoring server
 
-```bash
-ctest --output-on-failure
+```sh
+./out/pageforge_server 8080
 ```
 
-### Run CLI
+From another terminal, query `http://127.0.0.1:8080/health`, `/metrics`, `/v1/stats`, or `/v1/config`. Run the demo only on a trusted machine or network: it listens on all interfaces. Multi-configuration generators may put executables under an additional `Release/` directory.
 
-```bash
-./pageforge_cli
+## CPU cache benchmarks
+
+The checked-in [benchmark summary](benchmarks/results/resume/summary.json) records a Release CPU-only run on an Intel Core i5-1135G7 under WSL2, pinned to one logical CPU. The table shows results for eight sequences of 256 tokens, with one warmup and seven measured repetitions.
+
+| Cache operation | Median throughput | Median p99 latency |
+| --- | ---: | ---: |
+| Append one token across all four layers | 1.30M ops/s | 2.00 µs |
+| Copy one layer’s KV pair | 5.50M ops/s | 0.61 µs |
+| Fork a sequence | 2.11M ops/s | 1.24 µs |
+| Attach a cached prefix | 225K ops/s | 5.50 µs |
+
+The same run checked that keeping 32 forks alive allocated no additional physical KV blocks; that excludes metadata allocations. These are synthetic **cache** measurements. They exclude model computation, token generation, GPU transfers, and initial pool allocation. See the [raw samples](benchmarks/results/resume/raw.csv) for other workloads.
+
+To reproduce on Linux or WSL from the repository root, configure a CPU-only Release build as above, then run:
+
+```sh
+python3 benchmarks/run_resume.py --binary out/benchmarks/bench_resume --output out/bench-results
 ```
 
-### Run API Server
+The harness records raw samples, hardware and build metadata, and median/min/max results. For a simpler throughput demo, run `./out/benchmarks/bench_throughput`.
 
-```bash
-./pageforge_server 8080
+## Source map
 
-# In another terminal:
-curl http://localhost:8080/health
-curl http://localhost:8080/v1/stats
-curl http://localhost:8080/metrics
-```
-
-## API Endpoints
-
-| Method | Path | Description |
-|--------|------|-------------|
-| GET | `/health` | Health check |
-| GET | `/metrics` | Prometheus metrics (text format) |
-| GET | `/v1/stats` | Tier utilization & scheduler stats (JSON) |
-| GET | `/v1/config` | Current configuration (JSON) |
-
-## Project Structure
-
-```
-PageForge/
-├── CMakeLists.txt                   # CUDA-aware build system
-├── config.json                      # Example production config
-├── README.md
-│
-├── include/kvcache/                 # Public headers
-│   ├── kvcache.h                    # Umbrella include
-│   ├── types.h                      # Core types & enums
-│   │
-│   │── ── Core (v1) ──
-│   ├── block_allocator.h            # Paged block pool
-│   ├── block_table.h                # Logical→physical mapping
-│   ├── sequence.h                   # Per-request KV state
-│   ├── eviction_policy.h            # LRU/H2O/SlidingWindow
-│   ├── quantization.h               # FP16/INT8 utils
-│   ├── prefix_cache.h               # Prefix sharing
-│   ├── cache_manager.h              # v1 orchestrator
-│   │
-│   │── ── Production (v2) ──
-│   ├── config.h                     # Runtime configuration
-│   ├── logger.h                     # Structured logging
-│   ├── metrics.h                    # Prometheus counters/gauges
-│   ├── gpu_allocator.h              # GPU VRAM block pool
-│   ├── ssd_allocator.h              # NVMe mmap block pool
-│   ├── tier_manager.h               # 3-tier orchestrator
-│   ├── transfer_engine.h            # Async data movement
-│   ├── attention.h                  # CPU attention fallback
-│   ├── scheduler.h                  # Continuous batching
-│   └── cuda/
-│       └── paged_attention.cuh      # CUDA kernel
-│
-├── src/                             # Implementations
-│   ├── (7 core + 8 production .cpp files)
-│   └── cuda/
-│       └── paged_attention.cu       # CUDA kernel
-│
-├── cli/main.cpp                     # Interactive CLI
-├── server/main.cpp                  # HTTP API server
-├── tests/                           # 45+ tests
-└── benchmarks/                      # Throughput benchmarks
-```
-
-## Configuration
-
-See [config.json](config.json) for all options. Key parameters:
-
-| Parameter | Default | Description |
-|-----------|---------|-------------|
-| `gpu_memory_bytes` | 3 GB | GPU VRAM budget for KV cache |
-| `cpu_memory_bytes` | 16 GB | CPU DRAM budget |
-| `ssd_capacity_bytes` | 100 GB | NVMe SSD budget |
-| `gpu_eviction_threshold` | 90% | Start GPU→CPU demotion |
-| `cpu_eviction_threshold` | 85% | Start CPU→SSD demotion |
-| `max_batch_size` | 32 | Max concurrent sequences |
-| `num_transfer_threads` | 4 | Async transfer workers |
-
-## Prometheus Metrics
-
-```
-pageforge_total_requests 42
-pageforge_total_tokens 1337
-pageforge_gpu_blocks_used 150
-pageforge_cpu_blocks_used 800
-pageforge_ssd_blocks_used 3000
-pageforge_gpu_util_pct 85.50
-pageforge_total_transfers 25
-pageforge_transfer_latency_us_bucket{le="100"} 20
-```
-
-## Comparison with MoonCake
-
-| Feature | PageForge | MoonCake (Moonshot AI) |
-|---------|-----------|----------------------|
-| 3-Tier Storage | ✅ GPU/CPU/SSD | ✅ GPU/CPU/SSD |
-| PagedAttention | ✅ | ✅ |
-| Prefix Caching | ✅ | ✅ |
-| Copy-on-Write | ✅ | ✅ |
-| Continuous Batching | ✅ | ✅ |
-| CUDA Kernels | ✅ (single GPU) | ✅ (multi-GPU) |
-| Eviction Policies | ✅ LRU/H2O/SW | ✅ |
-| Quantization | ✅ FP16/INT8 | ✅ |
-| **Distributed** | ❌ Single node | ✅ Multi-node RDMA |
-| **Scale** | Laptop/workstation | Data center |
-| **Dependencies** | Zero | RDMA, gRPC, etc. |
+- [include/kvcache/](include/kvcache/) and [src/](src/): public interfaces and implementation
+- [cli/](cli/) and [server/](server/): interactive cache and monitoring demo
+- [tests/](tests/) and [benchmarks/](benchmarks/): correctness tests and measurement tools
 
 ## License
 
-MIT
+MIT, as stated in the existing project documentation. This repository does not currently include a standalone license file.
