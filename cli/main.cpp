@@ -17,15 +17,7 @@ using namespace kvcache;
 // ---------------------------------------------------------------------------
 
 static void print_banner() {
-    std::cout << R"(
- ██╗  ██╗██╗   ██╗  ██████╗ █████╗  ██████╗██╗  ██╗███████╗
- ██║ ██╔╝██║   ██║ ██╔════╝██╔══██╗██╔════╝██║  ██║██╔════╝
- █████╔╝ ██║   ██║ ██║     ███████║██║     ███████║█████╗
- ██╔═██╗ ╚██╗ ██╔╝ ██║     ██╔══██║██║     ██╔══██║██╔══╝
- ██║  ██╗ ╚████╔╝  ╚██████╗██║  ██║╚██████╗██║  ██║███████╗
- ╚═╝  ╚═╝  ╚═══╝    ╚═════╝╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝╚══════╝
-    )" << "\n";
-    std::cout << "  KV Cache System for LLM Inference — Interactive CLI\n";
+    std::cout << "  KV Cache System for LLM Inference (Interactive CLI)\n";
     std::cout << "  Type 'help' for available commands.\n\n";
 }
 

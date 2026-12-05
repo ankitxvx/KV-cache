@@ -1,5 +1,6 @@
 #include "kvcache/prefix_cache.h"
-#include <functional>
+#include <algorithm>
+#include <stdexcept>
 
 namespace kvcache {
 
@@ -8,135 +9,130 @@ PrefixCache::PrefixCache(int block_size, BlockAllocator* allocator, size_t max_e
 {
     if (block_size <= 0) throw std::invalid_argument("block_size must be positive");
 }
+
 PrefixCache::~PrefixCache() { clear(); }
+
 void PrefixCache::release(const PrefixEntry& entry) {
-    if (allocator_) for (auto block : entry.block_ids) allocator_->unref(block);
+    if (allocator_) {
+        for (auto block : entry.block_ids) allocator_->unref(block);
+    }
 }
+
 bool PrefixCache::evict_one() {
     if (cache_.empty()) return false;
-    auto it = cache_.begin(); release(it->second); cache_.erase(it); return true;
+    evict(cache_.begin()->first);
+    return true;
 }
 
 size_t PrefixCache::hash_tokens(const int* token_ids, int count) const {
     // FNV-1a hash over token IDs
-    size_t hash = 14695981039346656037ULL;  // FNV offset basis
+    size_t hash = 14695981039346656037ULL;
     for (int i = 0; i < count; ++i) {
         hash ^= static_cast<size_t>(token_ids[i]);
-        hash *= 1099511628211ULL;  // FNV prime
+        hash *= 1099511628211ULL;
     }
     return hash;
 }
 
 int PrefixCache::try_match(const int* token_ids, int length,
-                            std::vector<BlockId>& out_blocks) const {
+                           std::vector<BlockId>& out_blocks) const {
     out_blocks.clear();
-
     if (!token_ids || length <= 0) {
-        misses_++;
+        ++misses_;
         return 0;
     }
 
-    // Try matching progressively longer prefixes at block boundaries
-    int best_match = 0;
-
-    for (int prefix_len = block_size_; prefix_len <= length; prefix_len += block_size_) {
-        size_t h = hash_tokens(token_ids, prefix_len);
-        auto it = cache_.find(h);
-
-        const PrefixEntry* matched_entry = nullptr;
-        if (it != cache_.end()) {
-            matched_entry = &it->second;
-        } else {
-            // Check if any longer cached entry has this prefix
-            for (const auto& pair : cache_) {
-                if (static_cast<int>(pair.second.token_ids.size()) >= prefix_len) {
-                    bool match = true;
-                    for (int i = 0; i < prefix_len; ++i) {
-                        if (pair.second.token_ids[i] != token_ids[i]) {
-                            match = false;
-                            break;
-                        }
-                    }
-                    if (match) {
-                        matched_entry = &pair.second;
-                        break;
-                    }
-                }
+    for (int num_blocks = length / block_size_; num_blocks > 0; --num_blocks) {
+        const int prefix_len = num_blocks * block_size_;
+        const auto candidates = prefix_index_.equal_range(hash_tokens(token_ids, prefix_len));
+        for (auto candidate = candidates.first; candidate != candidates.second; ++candidate) {
+            const auto found = cache_.find(candidate->second);
+            if (found == cache_.end()) continue;
+            const auto& entry = found->second;
+            if (entry.block_ids.size() < static_cast<size_t>(num_blocks) ||
+                !std::equal(token_ids, token_ids + prefix_len, entry.token_ids.begin())) {
+                continue;
             }
-        }
-
-        if (matched_entry) {
-            // Verify the tokens actually match (hash collision guard)
-            if (static_cast<int>(matched_entry->token_ids.size()) >= prefix_len) {
-                bool match = true;
-                for (int i = 0; i < prefix_len; ++i) {
-                    if (matched_entry->token_ids[i] != token_ids[i]) {
-                        match = false;
-                        break;
-                    }
-                }
-                if (match) {
-                    int num_blocks_needed = prefix_len / block_size_;
-                    if (num_blocks_needed <= static_cast<int>(matched_entry->block_ids.size())) {
-                        out_blocks.assign(matched_entry->block_ids.begin(),
-                                          matched_entry->block_ids.begin() + num_blocks_needed);
-                        best_match = prefix_len;
-                    }
-                }
-            }
+            out_blocks.assign(entry.block_ids.begin(), entry.block_ids.begin() + num_blocks);
+            ++hits_;
+            return prefix_len;
         }
     }
 
-    if (best_match > 0) {
-        hits_++;
-    } else {
-        misses_++;
-    }
-
-    return best_match;
+    ++misses_;
+    return 0;
 }
 
 void PrefixCache::register_prefix(const int* token_ids, int length,
-                                   const std::vector<BlockId>& block_ids) {
+                                  const std::vector<BlockId>& block_ids) {
     if (!token_ids || length <= 0 || max_entries_ == 0) return;
 
-    // Only register complete blocks
-    int registerable_tokens = (length / block_size_) * block_size_;
-    if (registerable_tokens <= 0) return;
-
-    int num_blocks = registerable_tokens / block_size_;
-    if (num_blocks > static_cast<int>(block_ids.size())) {
-        num_blocks = static_cast<int>(block_ids.size());
-        registerable_tokens = num_blocks * block_size_;
-    }
-
-    size_t h = hash_tokens(token_ids, registerable_tokens);
+    const auto num_blocks = std::min(static_cast<size_t>(length / block_size_), block_ids.size());
+    if (num_blocks == 0) return;
+    const int token_count = static_cast<int>(num_blocks) * block_size_;
+    const size_t hash = hash_tokens(token_ids, token_count);
 
     PrefixEntry entry;
-    entry.token_ids.assign(token_ids, token_ids + registerable_tokens);
+    entry.token_ids.assign(token_ids, token_ids + token_count);
     entry.block_ids.assign(block_ids.begin(), block_ids.begin() + num_blocks);
-
-    if (num_blocks == 0) return;
-    if (allocator_) for (auto b : entry.block_ids)
-        if (allocator_->get_ref_count(b) == 0) return;
-    auto old = cache_.find(h);
-    // Hold references before replacement, including overlapping prefixes.
-    if (allocator_) for (auto b : entry.block_ids) allocator_->ref(b);
-    try {
-        if (old != cache_.end()) { release(old->second); old->second = std::move(entry); }
-        else {
-            while (cache_.size() >= max_entries_) evict_one();
-            cache_.emplace(h, std::move(entry));
+    if (allocator_) {
+        for (auto block : entry.block_ids) {
+            if (allocator_->get_ref_count(block) == 0) return;
         }
-    } catch (...) { release(entry); throw; }
+    }
+
+    // Prepare index nodes before changing ownership of any cached blocks.
+    decltype(prefix_index_) new_index;
+    for (size_t block = 1; block <= num_blocks; ++block) {
+        new_index.emplace(hash_tokens(token_ids, static_cast<int>(block) * block_size_), hash);
+    }
+    prefix_index_.reserve(prefix_index_.size() + new_index.size());
+
+    // Pin new blocks before capacity eviction or replacement can release them.
+    if (allocator_) {
+        for (auto block : entry.block_ids) allocator_->ref(block);
+    }
+    auto existing = cache_.find(hash);
+    if (existing == cache_.end()) {
+        try {
+            while (cache_.size() >= max_entries_) evict_one();
+            existing = cache_.try_emplace(hash).first;
+        } catch (...) {
+            release(entry);
+            throw;
+        }
+    } else {
+        remove_index_entries(hash, existing->second);
+        release(existing->second);
+    }
+    existing->second = std::move(entry);
+    prefix_index_.merge(new_index);
+}
+
+void PrefixCache::remove_index_entries(size_t hash, const PrefixEntry& entry) {
+    for (size_t block = 1; block <= entry.block_ids.size(); ++block) {
+        const int prefix_len = static_cast<int>(block) * block_size_;
+        const auto candidates = prefix_index_.equal_range(hash_tokens(entry.token_ids.data(), prefix_len));
+        for (auto it = candidates.first; it != candidates.second;) {
+            if (it->second == hash) {
+                it = prefix_index_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
 }
 
 void PrefixCache::evict(size_t hash) {
-    auto it = cache_.find(hash);
-    if (it != cache_.end()) { release(it->second); cache_.erase(it); }
+    const auto entry = cache_.find(hash);
+    if (entry == cache_.end()) return;
+    remove_index_entries(hash, entry->second);
+    release(entry->second);
+    cache_.erase(entry);
 }
 
 void PrefixCache::clear() {
+    prefix_index_.clear();
     for (const auto& pair : cache_) release(pair.second);
     cache_.clear();
     hits_ = 0;

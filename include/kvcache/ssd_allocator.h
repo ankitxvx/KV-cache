@@ -9,7 +9,10 @@
 #include <cstring>
 
 #ifdef _WIN32
+// Prevent the Windows ERROR macro from leaking into callers of the logger.
+#pragma push_macro("ERROR")
 #include <windows.h>
+#pragma pop_macro("ERROR")
 #else
 #include <sys/mman.h>
 #include <sys/stat.h>
