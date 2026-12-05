@@ -3,6 +3,19 @@
 #include <cmath>
 #include <cstring>
 #include <sstream>
+#include <type_traits>
+
+template <typename T>
+std::string test_value_string(const T& value) {
+    std::ostringstream out;
+    if constexpr (std::is_enum_v<T>) {
+        // Promote byte-sized enum values so they print as numbers, not characters.
+        out << +static_cast<std::underlying_type_t<T>>(value);
+    } else {
+        out << value;
+    }
+    return out.str();
+}
 
 static int g_tests_passed = 0;
 static int g_tests_failed = 0;
@@ -23,7 +36,8 @@ static int g_tests_failed = 0;
         if (_a != _b) {                                                         \
             std::cerr << "  FAIL: " << __FILE__ << ":" << __LINE__             \
                       << " — " << #a << " == " << #b                          \
-                      << " (got " << _a << " vs " << _b << ")\n";             \
+                      << " (got " << test_value_string(_a) << " vs "           \
+                      << test_value_string(_b) << ")\n";                       \
             g_tests_failed++;                                                   \
             return;                                                             \
         }                                                                       \

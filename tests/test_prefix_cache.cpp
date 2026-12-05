@@ -52,6 +52,60 @@ void test_no_match() {
     TEST_ASSERT_EQ(cache.misses(), 1);
 }
 
+void test_longest_complete_shared_prefix() {
+    PrefixCache cache(4);
+    int tokens[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    cache.register_prefix(tokens, 12, {BlockId{3}, BlockId{4}, BlockId{5}});
+
+    std::vector<BlockId> matched;
+    // Ten matching tokens include only two complete blocks.
+    TEST_ASSERT_EQ(cache.try_match(tokens, 10, matched), 8);
+    TEST_ASSERT_EQ(matched.size(), size_t{2});
+    TEST_ASSERT(matched[1] == BlockId{4});
+
+    int divergent[] = {1, 2, 3, 4, 99, 6, 7, 8};
+    TEST_ASSERT_EQ(cache.try_match(divergent, 8, matched), 4);
+    TEST_ASSERT_EQ(matched.size(), size_t{1});
+    TEST_ASSERT(matched[0] == BlockId{3});
+
+    int early_mismatch[] = {1, 2, 99, 4};
+    TEST_ASSERT_EQ(cache.try_match(early_mismatch, 4, matched), 0);
+    TEST_ASSERT(matched.empty());
+    TEST_ASSERT_EQ(cache.hits(), 2);
+    TEST_ASSERT_EQ(cache.misses(), 1);
+}
+
+void test_shared_prefix_registration_lifecycle() {
+    PrefixCache cache(4);
+    int first[] = {1, 2, 3, 4, 5, 6, 7, 8};
+    int second[] = {1, 2, 3, 4, 9, 10, 11, 12};
+    cache.register_prefix(first, 8, {BlockId{0}, BlockId{1}});
+    cache.register_prefix(second, 8, {BlockId{2}, BlockId{3}});
+
+    // Replacing an entry must replace the blocks used by shorter matches too.
+    cache.register_prefix(first, 8, {BlockId{4}, BlockId{5}});
+    TEST_ASSERT_EQ(cache.size(), 2);
+
+    size_t second_hash = 14695981039346656037ULL;
+    for (int token : second) {
+        second_hash ^= static_cast<size_t>(token);
+        second_hash *= 1099511628211ULL;
+    }
+    cache.evict(second_hash);
+    TEST_ASSERT_EQ(cache.size(), 1);
+
+    std::vector<BlockId> matched;
+    TEST_ASSERT_EQ(cache.try_match(first, 4, matched), 4);
+    TEST_ASSERT(matched[0] == BlockId{4});
+    // The evicted entry's suffix is unavailable, but the shared prefix survives.
+    TEST_ASSERT_EQ(cache.try_match(second, 8, matched), 4);
+    TEST_ASSERT(matched[0] == BlockId{4});
+
+    cache.clear();
+    TEST_ASSERT_EQ(cache.try_match(first, 4, matched), 0);
+    TEST_ASSERT(matched.empty());
+}
+
 void test_partial_block_not_registered() {
     PrefixCache cache(4);
 
@@ -98,6 +152,10 @@ TEST_MAIN_BEGIN("PrefixCache Tests")
     RUN_TEST(test_register_and_match);
     prev_failed = g_tests_failed;
     RUN_TEST(test_partial_match);
+    prev_failed = g_tests_failed;
+    RUN_TEST(test_longest_complete_shared_prefix);
+    prev_failed = g_tests_failed;
+    RUN_TEST(test_shared_prefix_registration_lifecycle);
     prev_failed = g_tests_failed;
     RUN_TEST(test_no_match);
     prev_failed = g_tests_failed;

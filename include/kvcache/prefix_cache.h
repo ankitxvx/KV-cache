@@ -52,6 +52,9 @@ private:
 
     int block_size_;
     std::unordered_map<size_t, PrefixEntry> cache_;  ///< hash → prefix entry
+    // Each complete-block prefix hash maps to the owning full entry's hash.
+    // Multiple entries may share a prefix; token equality is still verified.
+    std::unordered_multimap<size_t, size_t> prefix_index_;
 
     mutable int64_t hits_   = 0;
     mutable int64_t misses_ = 0;

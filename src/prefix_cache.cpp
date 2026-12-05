@@ -32,9 +32,10 @@ int PrefixCache::try_match(const int* token_ids, int length,
 
     for (int prefix_len = block_size_; prefix_len <= length; prefix_len += block_size_) {
         size_t h = hash_tokens(token_ids, prefix_len);
-        auto it = cache_.find(h);
-
-        if (it != cache_.end()) {
+        auto candidates = prefix_index_.equal_range(h);
+        for (auto candidate = candidates.first; candidate != candidates.second; ++candidate) {
+            auto it = cache_.find(candidate->second);
+            if (it == cache_.end()) continue;
             // Verify the tokens actually match (hash collision guard)
             const auto& entry = it->second;
             if (static_cast<int>(entry.token_ids.size()) >= prefix_len) {
@@ -51,6 +52,7 @@ int PrefixCache::try_match(const int* token_ids, int length,
                         out_blocks.assign(entry.block_ids.begin(),
                                           entry.block_ids.begin() + num_blocks_needed);
                         best_match = prefix_len;
+                        break;
                     }
                 }
             }
@@ -79,21 +81,46 @@ void PrefixCache::register_prefix(const int* token_ids, int length,
         num_blocks = static_cast<int>(block_ids.size());
         registerable_tokens = num_blocks * block_size_;
     }
+    if (num_blocks == 0) return;
 
     size_t h = hash_tokens(token_ids, registerable_tokens);
+
+    // Remove old index entries when replacing an existing registration.
+    evict(h);
 
     PrefixEntry entry;
     entry.token_ids.assign(token_ids, token_ids + registerable_tokens);
     entry.block_ids.assign(block_ids.begin(), block_ids.begin() + num_blocks);
 
     cache_[h] = std::move(entry);
+
+    for (int prefix_len = block_size_; prefix_len <= registerable_tokens;
+         prefix_len += block_size_) {
+        prefix_index_.emplace(hash_tokens(token_ids, prefix_len), h);
+    }
 }
 
 void PrefixCache::evict(size_t hash) {
-    cache_.erase(hash);
+    auto entry = cache_.find(hash);
+    if (entry == cache_.end()) return;
+
+    const auto& tokens = entry->second.token_ids;
+    for (int prefix_len = block_size_; prefix_len <= static_cast<int>(tokens.size());
+         prefix_len += block_size_) {
+        auto candidates = prefix_index_.equal_range(hash_tokens(tokens.data(), prefix_len));
+        for (auto it = candidates.first; it != candidates.second;) {
+            if (it->second == hash) {
+                it = prefix_index_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    cache_.erase(entry);
 }
 
 void PrefixCache::clear() {
+    prefix_index_.clear();
     cache_.clear();
     hits_ = 0;
     misses_ = 0;
