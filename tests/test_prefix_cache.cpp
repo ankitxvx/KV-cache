@@ -178,7 +178,26 @@ void test_empty_input() {
     TEST_ASSERT_EQ(cache.size(), 0);
 }
 
+void test_long_prefix_boundaries() {
+    PrefixCache cache(16, nullptr, 1);
+    std::vector<int> tokens(32768, 1);
+    std::vector<BlockId> blocks(2048, BlockId{7});
+    std::vector<BlockId> matched;
+    cache.register_prefix(tokens.data(), 32768, blocks);
+    tokens[16385] = 2;
+    TEST_ASSERT_EQ(cache.try_match(tokens.data(), 32768, matched), 16384);
+    TEST_ASSERT_EQ(matched.size(), 1024u);
+    tokens[0] = 3;
+    TEST_ASSERT_EQ(cache.try_match(tokens.data(), 32768, matched), 0);
+    cache.register_prefix(tokens.data(), 32768, blocks);
+    TEST_ASSERT_EQ(cache.try_match(tokens.data(), 32768, matched), 32768);
+    tokens[0] = 1;
+    TEST_ASSERT_EQ(cache.try_match(tokens.data(), 32768, matched), 0);
+}
+
 TEST_MAIN_BEGIN("PrefixCache Tests")
+    RUN_TEST(test_long_prefix_boundaries);
+    prev_failed = g_tests_failed;
     RUN_TEST(test_register_and_match);
     prev_failed = g_tests_failed;
     RUN_TEST(test_partial_match);

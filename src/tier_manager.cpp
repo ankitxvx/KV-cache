@@ -136,6 +136,7 @@ KVPairMut TierManager::get_kv_slot_mut(TieredBlockId id,int layer,int slot) {
 bool TierManager::read_block(TieredBlockId id,void* dst,size_t bytes) const {
     std::lock_guard<std::recursive_mutex> lock(mutex_);id=resolve(id);
     if(!id.valid() || !dst || bytes!=config_.block_total_bytes()) return false;
+    std::lock_guard<std::mutex> access(data_lock(id));
     if(id.tier==TierType::GPU_VRAM) gpu_->copy_to_host(id.block_id,dst);
     else std::memcpy(dst,get_block_data(id),bytes);
     return true;
@@ -143,18 +144,41 @@ bool TierManager::read_block(TieredBlockId id,void* dst,size_t bytes) const {
 bool TierManager::write_block(TieredBlockId id,const void* src,size_t bytes) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);id=resolve(id);
     if(!id.valid() || !src || bytes!=config_.block_total_bytes()) return false;
+    std::lock_guard<std::mutex> access(data_lock(id));
     if(id.tier==TierType::GPU_VRAM) gpu_->copy_from_host(id.block_id,src);
     else std::memcpy(get_block_data(id),src,bytes);
     touch(id);return true;
 }
 bool TierManager::copy_block_data(TieredBlockId dst,TieredBlockId src) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);dst=resolve(dst);src=resolve(src);
-    if(!dst.valid() || !src.valid()) return false;
-    if(dst.global_id==src.global_id) return true;
-    if(dst.tier==TierType::GPU_VRAM && src.tier==TierType::GPU_VRAM) gpu_->copy_block(dst.block_id,src.block_id);
-    else if(src.tier==TierType::GPU_VRAM) gpu_->copy_to_host(src.block_id,get_block_data(dst));
-    else if(dst.tier==TierType::GPU_VRAM) gpu_->copy_from_host(dst.block_id,get_block_data(src));
-    else std::memcpy(get_block_data(dst),get_block_data(src),config_.block_total_bytes());
+    std::unique_lock<std::recursive_mutex> lock(mutex_);
+    dst = resolve(dst);
+    src = resolve(src);
+    if (!dst.valid() || !src.valid()) return false;
+    if (dst.global_id == src.global_id) return true;
+
+    auto* from = get_block_data(src);
+    auto* to = get_block_data(dst);
+    // Already accepted transfers may finish even if free_block marked a page released.
+    ++locations_.at(src.global_id).pins;
+    ++locations_.at(dst.global_id).pins;
+    struct Release {
+        TierManager& owner;
+        TieredBlockId src, dst;
+        ~Release() { owner.unpin_pair(src, dst); }
+    } release{*this, src, dst};
+    lock.unlock();
+
+    auto& a = data_lock(src);
+    auto& b = data_lock(dst);
+    std::unique_lock<std::mutex> first(a, std::defer_lock), second(b, std::defer_lock);
+    if (&a == &b) first.lock();
+    else std::lock(first, second);
+    const bool device_src = src.tier == TierType::GPU_VRAM;
+    const bool device_dst = dst.tier == TierType::GPU_VRAM;
+    if (device_src && device_dst) gpu_->copy_block(dst.block_id, src.block_id);
+    else if (device_src) gpu_->copy_to_host(src.block_id, to);
+    else if (device_dst) gpu_->copy_from_host(dst.block_id, from);
+    else std::memcpy(to, from, config_.block_total_bytes());
     return true;
 }
 bool TierManager::pin_pair(TieredBlockId src,TieredBlockId dst) {

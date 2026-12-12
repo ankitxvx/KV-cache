@@ -9,6 +9,8 @@ set(TEST_SOURCES
     test_eviction.cpp
     test_quantization.cpp
     test_prefix_cache.cpp
+    test_transfer.cpp
+    test_runtime.cpp
 )
 
 foreach(test_source ${TEST_SOURCES})
@@ -17,6 +19,8 @@ foreach(test_source ${TEST_SOURCES})
     target_link_libraries(${test_name} PRIVATE pageforge)
     add_test(NAME ${test_name} COMMAND ${test_name})
 endforeach()
+
+set_tests_properties(test_transfer PROPERTIES TIMEOUT 15)
 
 if(KVCACHE_CUDA_ENABLED)
     add_executable(test_paged_attention_cuda test_paged_attention_cuda.cu)

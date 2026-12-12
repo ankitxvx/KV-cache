@@ -31,16 +31,16 @@ struct TransferRequest {
 };
 
 /// Async transfer engine for moving KV blocks between storage tiers.
-/// Uses a thread pool for CPU↔SSD and CUDA streams for GPU↔CPU.
+/// Workers perform synchronous copies through the tier manager.
 class TransferEngine {
 public:
     explicit TransferEngine(TierManager& tier_manager, const ProductionConfig& config);
     ~TransferEngine();
 
-    /// Submit a transfer request. Returns immediately.
+    /// Submit a transfer request. Returns an invalid handle if full, stopped or given stale blocks.
     TransferHandle submit(TransferRequest request);
 
-    /// Submit multiple transfers in batch.
+    /// Submit independently in order. Check each returned handle for rejection.
     std::vector<TransferHandle> batch_submit(std::vector<TransferRequest> requests);
 
     /// Wait for a specific transfer to complete.
@@ -84,7 +84,7 @@ private:
     std::priority_queue<
         std::pair<int, std::shared_ptr<InternalTransfer>>,
         std::vector<std::pair<int, std::shared_ptr<InternalTransfer>>>,
-        std::greater<>
+        std::less<>
     > transfer_queue_;
 
     // Transfer tracking
@@ -101,9 +101,6 @@ private:
     std::atomic<int64_t> ssd_cpu_count_{0};
     std::atomic<double>  total_bytes_transferred_{0.0};
     std::atomic<double>  total_transfer_time_us_{0.0};
-
-    // Staging buffer (for GPU ↔ SSD via CPU)
-    std::vector<uint8_t> staging_buffer_;
 
     std::atomic<bool> running_{false};
     std::atomic<int>  pending_count_{0};

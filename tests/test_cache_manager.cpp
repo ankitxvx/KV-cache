@@ -1,6 +1,7 @@
 #include "test_common.h"
 #include "kvcache/cache_manager.h"
 #include <vector>
+#include "kvcache/config.h"
 
 using namespace kvcache;
 
@@ -147,7 +148,81 @@ void test_stats() {
     TEST_ASSERT(stats.utilization_pct > 0.0);
 }
 
+void test_default_budgets() {
+    constexpr size_t mib = 1024 * 1024;
+    TEST_ASSERT_EQ(KVCacheConfig{}.total_pool_bytes(), 512 * mib);
+    ProductionConfig cfg;
+    cfg.validate();
+    TEST_ASSERT_EQ(cfg.to_kvcache_config().total_pool_bytes(), 512 * mib);
+    TEST_ASSERT_EQ(cfg.gpu_max_blocks(), 0);
+    TEST_ASSERT_EQ(cfg.ssd_max_blocks(), 0);
+    cfg.enable_gpu = true;
+    TEST_ASSERT_EQ(cfg.gpu_max_blocks() * cfg.block_size, 4096);
+}
+
+void test_pressure_on_shared_page() {
+    auto cfg = small_config();
+    cfg.max_blocks = 1;
+    cfg.eviction_policy = EvictionType::LRU;
+    KVCacheManager cache(cfg);
+    cache.create_sequence({1});
+    float data[8] = {42};
+    std::vector<const void*> layers(2, data);
+    for (int i = 0; i < 4; ++i)
+        TEST_ASSERT_EQ(cache.append_kv_all_layers({1}, layers, layers), Status::OK);
+    TEST_ASSERT_EQ(cache.fork_sequence({1}, {2}), Status::OK);
+    TEST_ASSERT_EQ(cache.append_kv_all_layers({2}, layers, layers), Status::ERROR_OUT_OF_MEMORY);
+    TEST_ASSERT_EQ(cache.get_stats().total_cached_tokens, 8);
+    TEST_ASSERT_EQ(cache.get_stats().total_evictions, 0);
+    cache.free_sequence({1});
+    TEST_ASSERT_EQ(cache.append_kv_all_layers({2}, layers, layers), Status::OK);
+    TEST_ASSERT_EQ(cache.get_stats().total_evictions, 4);
+    TEST_ASSERT(cache.get_kv({2}, 1, 4).valid());
+}
+
+void test_scattered_lru_pressure() {
+    auto cfg = small_config();
+    cfg.max_blocks = 2;
+    cfg.eviction_policy = EvictionType::LRU;
+    KVCacheManager cache(cfg);
+    cache.create_sequence({1});
+    float data[8] = {};
+    std::vector<const void*> layers(2, data);
+    for (int i = 0; i < 8; ++i)
+        TEST_ASSERT_EQ(cache.append_kv_all_layers({1}, layers, layers), Status::OK);
+    TEST_ASSERT(cache.get_kv({1}, 0, 0).valid());
+    TEST_ASSERT_EQ(cache.append_kv({1}, 0, data, data), Status::ERROR_OUT_OF_MEMORY);
+    TEST_ASSERT_EQ(cache.get_stats().total_cached_tokens, 8);
+    TEST_ASSERT_EQ(cache.get_stats().total_evictions, 0);
+}
+
+void test_length_limit_preserves_prefix() {
+    auto cfg = small_config();
+    cfg.max_sequence_tokens = 4;
+    cfg.eviction_policy = EvictionType::LRU;
+    KVCacheManager cache(cfg);
+    cache.create_sequence({1});
+    float data[8] = {};
+    std::vector<const void*> layers(2, data);
+    int tokens[] = {1, 2, 3, 4};
+    for (int i = 0; i < 4; ++i)
+        TEST_ASSERT_EQ(cache.append_kv_all_layers({1}, layers, layers), Status::OK);
+    cache.register_prefix({1}, tokens, 4);
+    TEST_ASSERT_EQ(cache.append_kv({1}, 0, data, data), Status::ERROR_OUT_OF_MEMORY);
+    TEST_ASSERT_EQ(cache.get_stats().total_evictions, 0);
+    cache.create_sequence({2});
+    TEST_ASSERT_EQ(cache.try_prefix_match({2}, tokens, 4), 4);
+}
+
 TEST_MAIN_BEGIN("CacheManager Tests")
+    RUN_TEST(test_default_budgets);
+    prev_failed = g_tests_failed;
+    RUN_TEST(test_pressure_on_shared_page);
+    prev_failed = g_tests_failed;
+    RUN_TEST(test_scattered_lru_pressure);
+    prev_failed = g_tests_failed;
+    RUN_TEST(test_length_limit_preserves_prefix);
+    prev_failed = g_tests_failed;
     RUN_TEST(test_create_and_free_sequence);
     prev_failed = g_tests_failed;
     RUN_TEST(test_append_and_get);

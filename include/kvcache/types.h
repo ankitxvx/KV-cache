@@ -136,7 +136,7 @@ struct KVCacheConfig {
     int num_kv_heads  = 32;      ///< Number of K/V attention heads (may differ from Q heads for GQA)
     int head_dim      = 128;     ///< Dimension per attention head
     int block_size    = 16;      ///< Number of tokens per physical block
-    int max_blocks    = 1024;    ///< Total physical blocks in the pool
+    int max_blocks    = 32;      ///< Total physical blocks in the pool
     DataType dtype    = DataType::FP32;  ///< Storage data type
     EvictionType eviction_policy = EvictionType::NONE;
 

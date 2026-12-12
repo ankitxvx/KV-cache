@@ -8,8 +8,13 @@
 #include <unordered_map>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
+#include <functional>
+#include "config.h"
 
 namespace kvcache {
+
+class TierManager;
 
 /// Top-level KV Cache orchestrator. This is the main entry point for inference engines.
 /// Manages sequences, block allocation, eviction, prefix sharing, and statistics.
@@ -23,7 +28,28 @@ public:
     // -----------------------------------------------------------------------
 
     /// Create a new sequence. Returns ERROR_SEQUENCE_EXISTS if ID is already in use.
-    Status create_sequence(SequenceId seq_id);
+    /// Use distinct context IDs for different weights, adapters or positional settings.
+    Status create_sequence(SequenceId seq_id, uint64_t context = 0);
+
+    /// Park a complete sequence outside the active pool. Resume before reading or appending.
+    Status offload(SequenceId id, std::shared_ptr<TierManager> tiers, TierType target);
+    Status resume(SequenceId id);
+    bool is_offloaded(SequenceId id) const;
+
+    struct GpuLayer {
+        const void* pool;
+        DataType dtype;
+        bool device_memory;
+        int tokens;
+        std::vector<int> block_table;
+    };
+    /// Callback runs under a read lock. Finish device work before returning.
+    Status with_gpu_layer(SequenceId id, int layer,
+                          const std::function<Status(const GpuLayer&)>& consume) const;
+
+    /// Single-query decode with FP32 query/output and FP16 or FP32 cache pages.
+    Status attention(SequenceId id, int layer, const std::vector<float>& query,
+                     float scale, std::vector<float>& output) const;
 
     /// Free a sequence and release all its blocks.
     Status free_sequence(SequenceId seq_id);
@@ -100,14 +126,21 @@ public:
 private:
     Sequence* find_sequence(SequenceId seq_id);
     const Sequence* find_sequence(SequenceId seq_id) const;
-    int evict_locked(SequenceId seq_id, int count);
+    int evict_locked(SequenceId seq_id, int count, bool require_page = false);
+    bool make_room_locked(Sequence& seq);
 
     KVCacheConfig                                                config_;
     std::unique_ptr<BlockAllocator>                              allocator_;
     std::unordered_map<int64_t, std::unique_ptr<Sequence>>       sequences_;
     std::unique_ptr<IEvictionPolicy>                             eviction_policy_;
     std::unique_ptr<PrefixCache>                                 prefix_cache_;
-    mutable std::mutex                                           mutex_;
+    mutable std::shared_mutex mutex_;
+    struct Offload {
+        std::shared_ptr<TierManager> tiers;
+        std::vector<TieredBlockId> pages;
+        ~Offload();
+    };
+    std::unordered_map<int64_t, std::unique_ptr<Offload>> offloaded_;
 
     // Global statistics
     int64_t total_evictions_ = 0;

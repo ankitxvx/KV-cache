@@ -17,6 +17,11 @@ void PagedAttentionCPU::compute(
 {
     if (!output || !query || !kv_cache || !block_table || seq_len <= 0) return;
 
+    if (num_kv_heads <= 0 || num_q_heads <= 0 || num_q_heads % num_kv_heads ||
+        head_dim <= 0 || block_size <= 0 || !std::isfinite(scale)) return;
+    for (int i = 0; i <= (seq_len - 1) / block_size; ++i)
+        if (block_table[i] < 0) return;
+
     // GQA ratio: how many Q heads share one KV head
     int gqa_ratio = num_q_heads / num_kv_heads;
 
@@ -27,6 +32,7 @@ void PagedAttentionCPU::compute(
     size_t block_half   = static_cast<size_t>(block_size) * slot_kv_size;
     size_t block_stride = 2 * block_half;  // K and V halves
 
+    std::vector<float> scores(seq_len);
     for (int qh = 0; qh < num_q_heads; ++qh) {
         int kv_head = qh / gqa_ratio;
 
@@ -34,7 +40,6 @@ void PagedAttentionCPU::compute(
         float* out = output + static_cast<size_t>(qh) * head_dim;
 
         // Phase 1: Compute attention scores (Q·K^T)
-        std::vector<float> scores(seq_len);
         float max_score = -std::numeric_limits<float>::infinity();
 
         for (int t = 0; t < seq_len; ++t) {
@@ -109,14 +114,16 @@ void PagedAttentionCPU::compute_batch(
 {
     if (!output || !queries || !kv_cache || !block_tables || !seq_lengths) return;
 
+    if (num_q_heads <= 0 || head_dim <= 0 || max_blocks_per_seq <= 0 || block_size <= 0) return;
     size_t head_stride = static_cast<size_t>(num_q_heads) * head_dim;
 
     for (int b = 0; b < batch_size; ++b) {
+        if (seq_lengths[b] <= 0 || (seq_lengths[b] - 1) / block_size >= max_blocks_per_seq) continue;
         compute(
             output + b * head_stride,
             queries + b * head_stride,
             kv_cache,
-            block_tables + b * max_blocks_per_seq,
+            block_tables + static_cast<size_t>(b) * max_blocks_per_seq,
             seq_lengths[b],
             num_q_heads,
             num_kv_heads,

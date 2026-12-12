@@ -22,14 +22,14 @@ public:
     /// Returns the number of tokens that were matched (always a multiple of block_size).
     /// Matched block IDs are written to out_blocks.
     int try_match(const int* token_ids, int length,
-                  std::vector<BlockId>& out_blocks) const;
+                  std::vector<BlockId>& out_blocks, uint64_t context = 0) const;
 
     /// Register a completed prefix's blocks for future sharing.
     /// token_ids should contain at least `length` token IDs.
     /// block_ids should contain the physical blocks for those tokens.
     /// Only full blocks (multiples of block_size) are registered.
     void register_prefix(const int* token_ids, int length,
-                         const std::vector<BlockId>& block_ids);
+                         const std::vector<BlockId>& block_ids, uint64_t context = 0);
 
     /// Evict a specific prefix entry by its hash.
     void evict(size_t hash);
@@ -46,10 +46,11 @@ public:
     int64_t misses() const { return misses_; }
 
 private:
-    /// Compute a hash for a sequence of token IDs up to a block boundary.
-    size_t hash_tokens(const int* token_ids, int count) const;
+    size_t extend_hash(size_t hash, const int* block) const;
+    std::vector<size_t> prefix_hashes(const int* tokens, size_t blocks, uint64_t context) const;
 
     struct PrefixEntry {
+        uint64_t context = 0;
         std::vector<int>     token_ids;  ///< The token sequence for this prefix
         std::vector<BlockId> block_ids;  ///< Physical blocks storing this prefix's KV data
     };

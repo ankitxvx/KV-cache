@@ -15,7 +15,9 @@ Status BlockTable::append_slot(BlockAllocator& allocator, BlockId& out_block, in
 
     // Need a new block?
     if (slot_in_block == 0) {
-        blocks_.reserve(blocks_.size() + 1);
+        // Grow before allocating a page so a vector failure cannot leak it.
+        if (blocks_.size() == blocks_.capacity())
+            blocks_.reserve(blocks_.empty() ? 1 : 2 * blocks_.size());
         BlockId new_block = allocator.allocate();
         if (!new_block.valid()) {
             return Status::ERROR_OUT_OF_MEMORY;

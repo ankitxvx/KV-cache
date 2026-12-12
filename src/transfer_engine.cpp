@@ -7,9 +7,8 @@ TransferEngine::TransferEngine(TierManager& tier_manager, const ProductionConfig
     : tier_manager_(tier_manager)
     , config_(config)
 {
+    config.validate();
     running_ = true;
-
-    staging_buffer_.resize(config.block_total_bytes());
 
     int num_threads = std::max(1, config.num_transfer_threads);
     for (int i = 0; i < num_threads; ++i) {
@@ -26,7 +25,10 @@ TransferEngine::~TransferEngine() {
 }
 
 void TransferEngine::shutdown() {
-    if (!running_.exchange(false)) return;
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        if (!running_.exchange(false)) return;
+    }
 
     queue_cv_.notify_all();
     for (auto& t : workers_) {
@@ -38,27 +40,31 @@ void TransferEngine::shutdown() {
 }
 
 TransferHandle TransferEngine::submit(TransferRequest request) {
-    TransferHandle handle;
-    handle.id = next_handle_id_.fetch_add(1);
+    std::unique_lock<std::mutex> lock(queue_mutex_);
+    if (!running_ || pending_count_ >= config_.max_pending_transfers) return {};
 
     auto internal = std::make_shared<InternalTransfer>();
     internal->request = std::move(request);
+    auto& req = internal->request;
+    if (!tier_manager_.pin_pair(req.src, req.dst)) return {};
+
+    // Keep the physical pages alive until the worker finishes the copy.
+    TransferHandle handle{next_handle_id_.fetch_add(1)};
     internal->handle = handle;
-
-    auto future = internal->promise.get_future().share();
-
-    {
-        std::lock_guard<std::mutex> lock(futures_mutex_);
-        transfer_futures_[handle.id] = future;
+    try {
+        req.src = tier_manager_.resolve(req.src);
+        req.dst = tier_manager_.resolve(req.dst);
+        std::lock_guard<std::mutex> tracking(futures_mutex_);
+        transfer_futures_.emplace(handle.id, internal->promise.get_future().share());
+        transfer_queue_.emplace(static_cast<int>(req.priority), internal);
+    } catch (...) {
+        tier_manager_.unpin_pair(req.src, req.dst);
+        std::lock_guard<std::mutex> tracking(futures_mutex_);
+        transfer_futures_.erase(handle.id);
+        throw;
     }
-
-    {
-        std::lock_guard<std::mutex> lock(queue_mutex_);
-        int priority = static_cast<int>(internal->request.priority);
-        transfer_queue_.push({priority, internal});
-        pending_count_.fetch_add(1);
-    }
-
+    pending_count_.fetch_add(1);
+    lock.unlock();
     queue_cv_.notify_one();
     return handle;
 }
@@ -66,33 +72,7 @@ TransferHandle TransferEngine::submit(TransferRequest request) {
 std::vector<TransferHandle> TransferEngine::batch_submit(std::vector<TransferRequest> requests) {
     std::vector<TransferHandle> handles;
     handles.reserve(requests.size());
-
-    {
-        std::lock_guard<std::mutex> lock(queue_mutex_);
-        for (auto& req : requests) {
-            TransferHandle handle;
-            handle.id = next_handle_id_.fetch_add(1);
-
-            auto internal = std::make_shared<InternalTransfer>();
-            internal->request = std::move(req);
-            internal->handle = handle;
-
-            auto future = internal->promise.get_future().share();
-
-            {
-                std::lock_guard<std::mutex> flock(futures_mutex_);
-                transfer_futures_[handle.id] = future;
-            }
-
-            int priority = static_cast<int>(internal->request.priority);
-            transfer_queue_.push({priority, internal});
-            pending_count_.fetch_add(1);
-
-            handles.push_back(handle);
-        }
-    }
-
-    queue_cv_.notify_all();
+    for (auto& req : requests) handles.push_back(submit(std::move(req)));
     return handles;
 }
 
@@ -142,7 +122,7 @@ int TransferEngine::pending_count() const {
 }
 
 void TransferEngine::worker_loop() {
-    while (running_) {
+    for (;;) {
         std::shared_ptr<InternalTransfer> transfer;
 
         {
@@ -160,6 +140,7 @@ void TransferEngine::worker_loop() {
 
         auto start = std::chrono::high_resolution_clock::now();
         bool success = execute_transfer(transfer->request);
+        tier_manager_.unpin_pair(transfer->request.src, transfer->request.dst);
         auto end = std::chrono::high_resolution_clock::now();
 
         double elapsed_us = std::chrono::duration<double, std::micro>(end - start).count();
@@ -178,9 +159,17 @@ void TransferEngine::worker_loop() {
         // Fulfill the promise
         transfer->promise.set_value(success);
 
+        {
+            std::lock_guard<std::mutex> lock(futures_mutex_);
+            transfer_futures_.erase(transfer->handle.id);
+        }
         // Call user callback
         if (transfer->request.callback) {
-            transfer->request.callback(success);
+            try {
+                transfer->request.callback(success);
+            } catch (...) {
+                KVCACHE_LOG_ERROR("transfer", "Transfer callback threw an exception");
+            }
         }
 
         pending_count_.fetch_sub(1);
@@ -191,7 +180,7 @@ bool TransferEngine::execute_transfer(const TransferRequest& req) {
     if (!req.src.valid() || !req.dst.valid()) return false;
 
     try {
-        tier_manager_.copy_block_data(req.dst, req.src);
+        if (!tier_manager_.copy_block_data(req.dst, req.src)) return false;
 
         // Track directional stats
         if (req.src.tier == TierType::GPU_VRAM && req.dst.tier == TierType::CPU_DRAM) {

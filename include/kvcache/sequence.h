@@ -9,8 +9,10 @@
 namespace kvcache {
 
 /// Represents one inference request's KV cache state across all layers.
-/// Each layer has its own BlockTable for independent block management.
+/// Layers share one block table and track their own write positions.
 class Sequence {
+    friend class KVCacheManager;
+    uint64_t context_ = 0;
 public:
     Sequence() = default;
     Sequence(SequenceId id, const KVCacheConfig& config, BlockAllocator& allocator);

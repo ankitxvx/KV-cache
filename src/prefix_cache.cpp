@@ -24,32 +24,43 @@ bool PrefixCache::evict_one() {
     return true;
 }
 
-size_t PrefixCache::hash_tokens(const int* token_ids, int count) const {
-    // FNV-1a hash over token IDs
-    size_t hash = 14695981039346656037ULL;
-    for (int i = 0; i < count; ++i) {
-        hash ^= static_cast<size_t>(token_ids[i]);
+static constexpr size_t fnv_basis = 14695981039346656037ULL;
+
+size_t PrefixCache::extend_hash(size_t hash, const int* block) const {
+    for (int i = 0; i < block_size_; ++i) {
+        hash ^= static_cast<size_t>(block[i]);
         hash *= 1099511628211ULL;
     }
     return hash;
 }
 
+std::vector<size_t> PrefixCache::prefix_hashes(const int* tokens, size_t blocks, uint64_t context) const {
+    std::vector<size_t> hashes(blocks);
+    size_t hash = fnv_basis ^ context;
+    for (size_t i = 0; i < blocks; ++i) {
+        hash = extend_hash(hash, tokens + i * block_size_);
+        hashes[i] = hash;
+    }
+    return hashes;
+}
+
 int PrefixCache::try_match(const int* token_ids, int length,
-                           std::vector<BlockId>& out_blocks) const {
+                           std::vector<BlockId>& out_blocks, uint64_t context) const {
     out_blocks.clear();
-    if (!token_ids || length <= 0) {
+    if (!token_ids || length <= 0 || cache_.empty()) {
         ++misses_;
         return 0;
     }
 
+    const auto hashes = prefix_hashes(token_ids, length / block_size_, context);
     for (int num_blocks = length / block_size_; num_blocks > 0; --num_blocks) {
         const int prefix_len = num_blocks * block_size_;
-        const auto candidates = prefix_index_.equal_range(hash_tokens(token_ids, prefix_len));
+        const auto candidates = prefix_index_.equal_range(hashes[num_blocks - 1]);
         for (auto candidate = candidates.first; candidate != candidates.second; ++candidate) {
             const auto found = cache_.find(candidate->second);
             if (found == cache_.end()) continue;
             const auto& entry = found->second;
-            if (entry.block_ids.size() < static_cast<size_t>(num_blocks) ||
+            if (entry.context != context || entry.block_ids.size() < static_cast<size_t>(num_blocks) ||
                 !std::equal(token_ids, token_ids + prefix_len, entry.token_ids.begin())) {
                 continue;
             }
@@ -64,15 +75,17 @@ int PrefixCache::try_match(const int* token_ids, int length,
 }
 
 void PrefixCache::register_prefix(const int* token_ids, int length,
-                                  const std::vector<BlockId>& block_ids) {
+                                  const std::vector<BlockId>& block_ids, uint64_t context) {
     if (!token_ids || length <= 0 || max_entries_ == 0) return;
 
     const auto num_blocks = std::min(static_cast<size_t>(length / block_size_), block_ids.size());
     if (num_blocks == 0) return;
     const int token_count = static_cast<int>(num_blocks) * block_size_;
-    const size_t hash = hash_tokens(token_ids, token_count);
+    const auto hashes = prefix_hashes(token_ids, num_blocks, context);
+    const size_t hash = hashes.back();
 
     PrefixEntry entry;
+    entry.context = context;
     entry.token_ids.assign(token_ids, token_ids + token_count);
     entry.block_ids.assign(block_ids.begin(), block_ids.begin() + num_blocks);
     if (allocator_) {
@@ -83,9 +96,7 @@ void PrefixCache::register_prefix(const int* token_ids, int length,
 
     // Prepare index nodes before changing ownership of any cached blocks.
     decltype(prefix_index_) new_index;
-    for (size_t block = 1; block <= num_blocks; ++block) {
-        new_index.emplace(hash_tokens(token_ids, static_cast<int>(block) * block_size_), hash);
-    }
+    for (auto prefix : hashes) new_index.emplace(prefix, hash);
     prefix_index_.reserve(prefix_index_.size() + new_index.size());
 
     // Pin new blocks before capacity eviction or replacement can release them.
@@ -110,9 +121,10 @@ void PrefixCache::register_prefix(const int* token_ids, int length,
 }
 
 void PrefixCache::remove_index_entries(size_t hash, const PrefixEntry& entry) {
-    for (size_t block = 1; block <= entry.block_ids.size(); ++block) {
-        const int prefix_len = static_cast<int>(block) * block_size_;
-        const auto candidates = prefix_index_.equal_range(hash_tokens(entry.token_ids.data(), prefix_len));
+    size_t prefix = fnv_basis ^ entry.context;
+    for (size_t block = 0; block < entry.block_ids.size(); ++block) {
+        prefix = extend_hash(prefix, entry.token_ids.data() + block * block_size_);
+        const auto candidates = prefix_index_.equal_range(prefix);
         for (auto it = candidates.first; it != candidates.second;) {
             if (it->second == hash) {
                 it = prefix_index_.erase(it);

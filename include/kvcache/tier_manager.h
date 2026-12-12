@@ -7,6 +7,7 @@
 #include <memory>
 #include <unordered_map>
 #include <mutex>
+#include <array>
 
 namespace kvcache {
 /// Stable handles survive migration. Raw pointer views require external exclusion
@@ -53,5 +54,10 @@ private:
     int64_t next_id_=0;
     uint64_t clock_=0;
     mutable std::recursive_mutex mutex_;
+    // Stripes serialize overlapping data access while unrelated pages can copy in parallel.
+    mutable std::array<std::mutex, 257> data_locks_;
+    std::mutex& data_lock(TieredBlockId id) const {
+        return data_locks_[static_cast<size_t>(id.global_id) % data_locks_.size()];
+    }
 };
 }

@@ -9,21 +9,21 @@
     },
     "tiers": {
         "gpu": {
-            "enabled": true,
-            "memory_gb": 3.0
+            "enabled": false,
+            "memory_gb": 0.5
         },
         "cpu": {
-            "memory_gb": 16.0,
+            "memory_gb": 0.5,
             "use_pinned_memory": true
         },
         "ssd": {
-            "enabled": true,
-            "capacity_gb": 100.0,
+            "enabled": false,
+            "capacity_gb": 0.0,
             "cache_path": "pageforge_ssd_pool.dat"
         }
     },
     "eviction": {
-        "policy": "LRU",
+        "policy": "NONE",
         "gpu_threshold": 0.90,
         "cpu_threshold": 0.85,
         "sliding_window_size": 256,
@@ -44,7 +44,7 @@
         "file": ""
     },
     "server": {
-        "host": "0.0.0.0",
+        "host": "127.0.0.1",
         "port": 8080
     }
 }

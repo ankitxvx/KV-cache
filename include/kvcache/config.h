@@ -78,16 +78,16 @@ struct ProductionConfig {
     int head_dim      = 128;
     int block_size    = 16;
     DataType dtype    = DataType::FP16;
-    EvictionType eviction_policy = EvictionType::LRU;
+    EvictionType eviction_policy = EvictionType::NONE;
 
     // ── Tier capacities ──
-    size_t gpu_memory_bytes   = 3ULL * 1024 * 1024 * 1024;   // 3GB of 4GB VRAM
-    size_t cpu_memory_bytes   = 16ULL * 1024 * 1024 * 1024;  // 16GB of 24GB RAM
-    size_t ssd_capacity_bytes = 100ULL * 1024 * 1024 * 1024;  // 100GB of 512GB SSD
+    size_t gpu_memory_bytes   = 512ULL * 1024 * 1024;  // Opt-in GPU budget
+    size_t cpu_memory_bytes   = 512ULL * 1024 * 1024;
+    size_t ssd_capacity_bytes = 0;  // Set a budget and enable SSD to opt in
     std::string ssd_cache_path = "pageforge_ssd_pool.dat";
-    bool enable_gpu           = true;   // Auto-disabled if CUDA not available
+    bool enable_gpu           = false;
     bool allow_gpu_emulation = false; // Tests only; never silently claim GPU capacity.
-    bool enable_ssd           = true;
+    bool enable_ssd           = false;
 
     // ── Scheduler ──
     int max_batch_size      = 32;

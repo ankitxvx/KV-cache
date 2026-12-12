@@ -101,6 +101,27 @@ void compare_with_cpu(int head_dim, bool later_warps_only, float scale_multiplie
                 + " actual=" + std::to_string(actual[i]));
         }
     }
+    std::vector<__half> halves(cache.size());
+    for (size_t i = 0; i < cache.size(); ++i) {
+        halves[i] = __float2half(cache[i]);
+        cache[i] = __half2float(halves[i]);
+    }
+    DeviceBuffer<__half> d_half(halves);
+    kvcache::PagedAttentionCPU::compute_batch(
+        expected.data(), query.data(), cache.data(), tables.data(), lengths.data(),
+        batch, max_blocks, q_heads, kv_heads, head_dim, block_size, scale);
+    check_cuda(cudaMemset(d_output.data, 0xff, actual.size() * sizeof(float)));
+    kvcache::cuda::launch_paged_attention_fp16(
+        d_output.data, d_query.data, d_half.data, d_tables.data, d_lengths.data,
+        batch, q_heads, kv_heads, head_dim, block_size, max_blocks, scale);
+    check_cuda(cudaGetLastError());
+    check_cuda(cudaMemcpy(actual.data(), d_output.data, actual.size() * sizeof(float),
+                          cudaMemcpyDeviceToHost));
+    for (size_t i = 0; i < actual.size(); ++i) {
+        if (!std::isfinite(actual[i]) ||
+            std::fabs(actual[i] - expected[i]) > 2e-4f * (1 + std::fabs(expected[i])))
+            throw std::runtime_error("FP16 attention mismatch at " + std::to_string(i));
+    }
     std::cout << "PASS head_dim=" << head_dim
               << " later_warps_only=" << later_warps_only
               << " scale_multiplier=" << scale_multiplier << '\n';

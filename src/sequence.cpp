@@ -8,7 +8,8 @@ Sequence::Sequence(SequenceId id, const KVCacheConfig& config, BlockAllocator&)
 Status Sequence::prepare_write(int token, BlockAllocator& allocator, BlockId& block) {
     if (token >= config_.max_sequence_tokens) return Status::ERROR_OUT_OF_MEMORY;
     if (token == table_.num_tokens()) {
-        evicted_.reserve(static_cast<size_t>(token) + 1);
+        if (evicted_.size() == evicted_.capacity())
+            evicted_.reserve(evicted_.empty() ? 1 : 2 * evicted_.size());
         int slot;
         auto status = table_.append_slot(allocator, block, slot);
         if (status != Status::OK) return status;
@@ -64,6 +65,7 @@ KVPair Sequence::get_kv(int layer, int token, const BlockAllocator& allocator) c
 }
 Sequence Sequence::fork(SequenceId id, BlockAllocator& allocator) const {
     Sequence result;
+    result.context_ = context_;
     result.id_ = id; result.config_ = config_;
     result.layer_lengths_ = layer_lengths_; result.evicted_ = evicted_;
     result.table_ = table_.fork(allocator);

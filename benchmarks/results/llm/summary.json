@@ -1,0 +1,26 @@
+{
+  "utc": "2026-12-12T17:14:05.997521+00:00",
+  "platform": "Linux-6.6.87.2-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+  "cpu": "AMD Ryzen 5 7235HS",
+  "model": "karpathy/tinyllamas stories15M",
+  "dtype": "FP32",
+  "threads": 1,
+  "sha256": {
+    "stories15M.bin": "cd590644d963867a2b6e5a1107f51fad663c41d79c149fbecbbb1f95fa81f49a",
+    "tokenizer.bin": "50a52ef822ee9e83de5ce9d0be0a025a773d019437f58b5ff9dcafb063ece361"
+  },
+  "medians": {
+    "dense": {
+      "ttft_ms": 188.6245,
+      "decode_tokens_s": 83.8518
+    },
+    "pageforge": {
+      "ttft_ms": 190.1605,
+      "decode_tokens_s": 82.63785
+    },
+    "pageforge_prefix": {
+      "ttft_ms": 37.09485,
+      "decode_tokens_s": 83.52090000000001
+    }
+  }
+}

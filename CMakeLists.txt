@@ -48,6 +48,7 @@ set(KVCACHE_CORE_SOURCES
     src/quantization.cpp
     src/prefix_cache.cpp
     src/cache_manager.cpp
+    src/cache_runtime.cpp
 )
 
 # ── Production Layer (v2) ────────────────────────────────────────────────
@@ -89,6 +90,7 @@ target_link_libraries(pageforge PUBLIC Threads::Threads)
 
 # ── Platform-specific linking ─────────────────────────────────────────────
 if(WIN32)
+    target_compile_definitions(pageforge PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(pageforge PUBLIC ws2_32)
 endif()
 

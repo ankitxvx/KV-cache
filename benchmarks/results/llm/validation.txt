@@ -1,0 +1,4 @@
+Prompt: Once upon a time, there was a little girl named Lily. One sunny day, she went to the park with her dog and found a small red ball under a tree.
+Continuation: She picked it up and started to play with it. Suddenly, a boy came up to her and asked if he could play too. Lily said
+Matched 32 tokens, reused=0, max_abs_logit_error=3.24249e-05
+Matched 32 tokens, reused=32, max_abs_logit_error=3.24249e-05

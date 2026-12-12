@@ -25,10 +25,11 @@ __inline__ __device__ float warp_reduce_sum(float val) {
 /// Main paged attention kernel.
 /// Grid:  (batch_size, num_q_heads, 1)
 /// Block: up to 256 threads, rounded up to a whole number of warps.
+template<class T>
 __global__ void paged_attention_kernel(
     float* __restrict__ output,
     const float* __restrict__ query,
-    const float* __restrict__ kv_cache,
+    const T* __restrict__ kv_cache,
     const int* __restrict__ block_tables,
     const int* __restrict__ seq_lengths,
     int num_q_heads,
@@ -85,7 +86,7 @@ __global__ void paged_attention_kernel(
                         + (size_t)kv_head * head_dim;
         float dot = 0.0f;
         for (int d = tid; d < head_dim; d += blockDim.x) {
-            dot += query[q_offset + d] * kv_cache[k_offset + d];
+            dot += query[q_offset + d] * static_cast<float>(kv_cache[k_offset + d]);
         }
 
         // Reduce within each warp, then combine every warp's partial sum.
@@ -112,7 +113,7 @@ __global__ void paged_attention_kernel(
         // Rescale accumulator and sum
         for (int d = tid; d < head_dim; d += blockDim.x) {
             accumulators[d] = accumulators[d] * correction
-                            + exp_score * kv_cache[k_offset + block_half + d];
+                            + exp_score * static_cast<float>(kv_cache[k_offset + block_half + d]);
         }
         global_sum = global_sum * correction + exp_score;
         global_max = new_max;
@@ -126,10 +127,11 @@ __global__ void paged_attention_kernel(
     }
 }
 
-void launch_paged_attention(
+template<class T>
+static void launch_impl(
     float* output,
     const float* query,
-    const float* kv_cache,
+    const T* kv_cache,
     const int* block_tables,
     const int* seq_lengths,
     int batch_size,
@@ -147,11 +149,49 @@ void launch_paged_attention(
 
     size_t smem_size = head_dim * sizeof(float);
 
-    paged_attention_kernel<<<grid, block, smem_size, stream>>>(
+    paged_attention_kernel<T><<<grid, block, smem_size, stream>>>(
         output, query, kv_cache, block_tables, seq_lengths,
         num_q_heads, num_kv_heads, head_dim, block_size,
         max_blocks_per_seq, scale
     );
+}
+
+void launch_paged_attention(
+    float* output,
+    const float* query,
+    const float* kv_cache,
+    const int* block_tables,
+    const int* seq_lengths,
+    int batch_size,
+    int num_q_heads,
+    int num_kv_heads,
+    int head_dim,
+    int block_size,
+    int max_blocks_per_seq,
+    float scale,
+    cudaStream_t stream)
+{
+    launch_impl(output, query, kv_cache, block_tables, seq_lengths, batch_size,
+                num_q_heads, num_kv_heads, head_dim, block_size, max_blocks_per_seq, scale, stream);
+}
+
+void launch_paged_attention_fp16(
+    float* output,
+    const float* query,
+    const __half* kv_cache,
+    const int* block_tables,
+    const int* seq_lengths,
+    int batch_size,
+    int num_q_heads,
+    int num_kv_heads,
+    int head_dim,
+    int block_size,
+    int max_blocks_per_seq,
+    float scale,
+    cudaStream_t stream)
+{
+    launch_impl(output, query, kv_cache, block_tables, seq_lengths, batch_size,
+                num_q_heads, num_kv_heads, head_dim, block_size, max_blocks_per_seq, scale, stream);
 }
 
 static char device_info_buf[256] = {0};

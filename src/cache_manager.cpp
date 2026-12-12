@@ -25,8 +25,8 @@ KVCacheManager::~KVCacheManager() {
 // Sequence lifecycle
 // ---------------------------------------------------------------------------
 
-Status KVCacheManager::create_sequence(SequenceId seq_id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+Status KVCacheManager::create_sequence(SequenceId seq_id, uint64_t context) {
+    std::unique_lock lock(mutex_);
     if (!seq_id.valid()) return Status::ERROR_INVALID_ARGUMENT;
 
     if (sequences_.count(seq_id.value)) {
@@ -34,6 +34,7 @@ Status KVCacheManager::create_sequence(SequenceId seq_id) {
     }
 
     auto seq = std::make_unique<Sequence>(seq_id, config_, *allocator_);
+    seq->context_ = context;
     sequences_[seq_id.value] = std::move(seq);
 
     if (eviction_policy_) {
@@ -44,7 +45,7 @@ Status KVCacheManager::create_sequence(SequenceId seq_id) {
 }
 
 Status KVCacheManager::free_sequence(SequenceId seq_id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
 
     auto it = sequences_.find(seq_id.value);
     if (it == sequences_.end()) {
@@ -52,6 +53,7 @@ Status KVCacheManager::free_sequence(SequenceId seq_id) {
     }
 
     it->second->free_all(*allocator_);
+    offloaded_.erase(seq_id.value);
     sequences_.erase(it);
 
     if (eviction_policy_) {
@@ -62,7 +64,7 @@ Status KVCacheManager::free_sequence(SequenceId seq_id) {
 }
 
 Status KVCacheManager::fork_sequence(SequenceId src_id, SequenceId dst_id) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
     if (!dst_id.valid()) return Status::ERROR_INVALID_ARGUMENT;
 
     if (sequences_.count(dst_id.value)) {
@@ -73,15 +75,16 @@ Status KVCacheManager::fork_sequence(SequenceId src_id, SequenceId dst_id) {
     if (src_it == sequences_.end()) {
         return Status::ERROR_SEQUENCE_NOT_FOUND;
     }
-    if (!src_it->second->complete()) return Status::ERROR_INVALID_ARGUMENT;
+    if (offloaded_.count(src_id.value) || !src_it->second->complete()) return Status::ERROR_INVALID_ARGUMENT;
 
-    auto forked = std::make_unique<Sequence>(src_it->second->fork(dst_id, *allocator_));
+    const Sequence* source = src_it->second.get(); // Stable across map rehash.
+    auto forked = std::make_unique<Sequence>(source->fork(dst_id, *allocator_));
     sequences_[dst_id.value] = std::move(forked);
 
     if (eviction_policy_) {
         eviction_policy_->on_sequence_created(dst_id);
-        for (int i = 0; i < src_it->second->num_tokens(); ++i)
-            if (src_it->second->get_kv(0, i, *allocator_).valid())
+        for (int i = 0; i < source->num_tokens(); ++i)
+            if (source->get_kv(0, i, *allocator_).valid())
                 eviction_policy_->on_token_accessed(dst_id, i, 0.0f);
     }
 
@@ -94,18 +97,14 @@ Status KVCacheManager::fork_sequence(SequenceId src_id, SequenceId dst_id) {
 
 Status KVCacheManager::append_kv(SequenceId seq_id, int layer,
                                   const void* key_data, const void* value_data) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
 
     Sequence* seq = find_sequence(seq_id);
     if (!seq) return Status::ERROR_SEQUENCE_NOT_FOUND;
 
     Status s = seq->append_token(layer, key_data, value_data, *allocator_);
-    while (s == Status::ERROR_OUT_OF_MEMORY && prefix_cache_->evict_one())
+    if (s == Status::ERROR_OUT_OF_MEMORY && make_room_locked(*seq))
         s = seq->append_token(layer, key_data, value_data, *allocator_);
-    if (s == Status::ERROR_OUT_OF_MEMORY && seq->complete() && eviction_policy_) {
-        evict_locked(seq_id, config_.block_size);
-        s = seq->append_token(layer, key_data, value_data, *allocator_);
-    }
 
     if (s == Status::OK && eviction_policy_) {
         int token_idx = seq->num_tokens_at_layer(layer) - 1;
@@ -118,18 +117,14 @@ Status KVCacheManager::append_kv(SequenceId seq_id, int layer,
 Status KVCacheManager::append_kv_all_layers(SequenceId seq_id,
                                              const std::vector<const void*>& keys,
                                              const std::vector<const void*>& values) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
 
     Sequence* seq = find_sequence(seq_id);
     if (!seq) return Status::ERROR_SEQUENCE_NOT_FOUND;
 
     Status s = seq->append_token_all_layers(keys, values, *allocator_);
-    while (s == Status::ERROR_OUT_OF_MEMORY && prefix_cache_->evict_one())
+    if (s == Status::ERROR_OUT_OF_MEMORY && make_room_locked(*seq))
         s = seq->append_token_all_layers(keys, values, *allocator_);
-    if (s == Status::ERROR_OUT_OF_MEMORY && seq->complete() && eviction_policy_) {
-        evict_locked(seq_id, config_.block_size);
-        s = seq->append_token_all_layers(keys, values, *allocator_);
-    }
 
     if (s == Status::OK && eviction_policy_) {
         int token_idx = seq->num_tokens() - 1;
@@ -140,7 +135,7 @@ Status KVCacheManager::append_kv_all_layers(SequenceId seq_id,
 }
 
 KVPair KVCacheManager::get_kv(SequenceId seq_id, int layer, int token_idx) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
 
     const Sequence* seq = find_sequence(seq_id);
     if (!seq) return KVPair{};
@@ -151,12 +146,10 @@ KVPair KVCacheManager::get_kv(SequenceId seq_id, int layer, int token_idx) const
 }
 
 int KVCacheManager::get_num_tokens(SequenceId seq_id) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock lock(mutex_);
 
-    const Sequence* seq = find_sequence(seq_id);
-    if (!seq) return 0;
-
-    return seq->num_tokens();
+    auto it = sequences_.find(seq_id.value);
+    return it == sequences_.end() ? 0 : it->second->num_tokens();
 }
 
 // ---------------------------------------------------------------------------
@@ -165,7 +158,7 @@ int KVCacheManager::get_num_tokens(SequenceId seq_id) const {
 
 Status KVCacheManager::report_attention_scores(SequenceId seq_id, int layer,
                                                 const float* scores, int num_tokens) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
 
     if (!eviction_policy_) return Status::OK;  // No eviction configured
 
@@ -183,10 +176,20 @@ Status KVCacheManager::report_attention_scores(SequenceId seq_id, int layer,
 }
 
 int KVCacheManager::evict(SequenceId seq_id, int num_to_evict) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
     return evict_locked(seq_id, num_to_evict);
 }
-int KVCacheManager::evict_locked(SequenceId seq_id, int num_to_evict) {
+
+bool KVCacheManager::make_room_locked(Sequence& seq) {
+    // A logical length limit cannot be fixed by dropping cached data.
+    if (!seq.complete() || seq.num_tokens() >= config_.max_sequence_tokens) return false;
+    while (prefix_cache_->evict_one()) {
+        if (allocator_->num_free() > 0) return true;
+    }
+    return evict_locked(seq.id(), config_.block_size, true) > 0;
+}
+
+int KVCacheManager::evict_locked(SequenceId seq_id, int num_to_evict, bool require_page) {
 
     if (!eviction_policy_) return 0;
 
@@ -194,6 +197,29 @@ int KVCacheManager::evict_locked(SequenceId seq_id, int num_to_evict) {
     if (!seq || !seq->complete() || num_to_evict <= 0) return 0;
 
     auto victims = eviction_policy_->select_victims(seq_id, num_to_evict);
+    if (require_page) {
+        // Policies return sorted positions. Only commit a page if all its live
+        // tokens are eligible and no other sequence still owns the page.
+        const int size = config_.block_size;
+        auto first = victims.begin();
+        auto last = first;
+        while (first != victims.end()) {
+            const int page = *first / size;
+            last = first;
+            while (last != victims.end() && *last / size == page) ++last;
+            const int start = page * size;
+            const auto block = seq->block_table(0).get_physical_block(start);
+            if (page < seq->num_tokens() / size && allocator_->get_ref_count(block) == 1) {
+                int live = 0;
+                for (int t = start; t < start + size; ++t)
+                    if (seq->get_kv(0, t, *allocator_).valid()) ++live;
+                if (live == last - first) break;
+            }
+            first = last;
+        }
+        if (first == victims.end()) return 0;
+        victims = std::vector<int>(first, last);
+    }
     int removed = seq->evict_tokens(victims, *allocator_);
 
     // Notify the policy about evictions
@@ -214,13 +240,13 @@ int KVCacheManager::evict_locked(SequenceId seq_id, int num_to_evict) {
 // ---------------------------------------------------------------------------
 
 int KVCacheManager::try_prefix_match(SequenceId seq_id, const int* token_ids, int length) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
 
     Sequence* seq = find_sequence(seq_id);
     if (!seq || !seq->complete() || seq->num_tokens() != 0) return 0;
 
     std::vector<BlockId> matched_blocks;
-    int matched_tokens = prefix_cache_->try_match(token_ids, length, matched_blocks);
+    int matched_tokens = prefix_cache_->try_match(token_ids, length, matched_blocks, seq->context_);
 
     if (matched_tokens > 0) {
         if (seq->attach_prefix(matched_blocks, matched_tokens, *allocator_) != Status::OK) return 0;
@@ -232,14 +258,14 @@ int KVCacheManager::try_prefix_match(SequenceId seq_id, const int* token_ids, in
 }
 
 void KVCacheManager::register_prefix(SequenceId seq_id, const int* token_ids, int length) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
 
     const Sequence* seq = find_sequence(seq_id);
     if (!seq || !seq->complete() || seq->has_evictions() || length > seq->num_tokens()) return;
 
     // Use layer 0's block table for the prefix registration
     const auto& blocks = seq->block_table(0).blocks();
-    prefix_cache_->register_prefix(token_ids, length, blocks);
+    prefix_cache_->register_prefix(token_ids, length, blocks, seq->context_);
 }
 
 // ---------------------------------------------------------------------------
@@ -247,7 +273,7 @@ void KVCacheManager::register_prefix(SequenceId seq_id, const int* token_ids, in
 // ---------------------------------------------------------------------------
 
 CacheStats KVCacheManager::get_stats() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock lock(mutex_);
 
     CacheStats stats;
     stats.total_blocks = allocator_->num_total();
@@ -273,16 +299,16 @@ CacheStats KVCacheManager::get_stats() const {
 }
 
 bool KVCacheManager::has_sequence(SequenceId seq_id) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock lock(mutex_);
     return sequences_.count(seq_id.value) > 0;
 }
 
 void KVCacheManager::clear_prefix_cache() {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
     prefix_cache_->clear();
 }
 Status KVCacheManager::copy_kv(SequenceId id, int layer, int token, void* key, void* value, size_t bytes) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::unique_lock lock(mutex_);
     if (!key || !value || bytes != config_.kv_pair_bytes_per_token() / 2) return Status::ERROR_INVALID_ARGUMENT;
     auto* seq = find_sequence(id);
     if (!seq) return Status::ERROR_SEQUENCE_NOT_FOUND;
@@ -294,7 +320,7 @@ Status KVCacheManager::copy_kv(SequenceId id, int layer, int token, void* key, v
 }
 Status KVCacheManager::export_layer(SequenceId id, int layer, std::vector<float>& keys,
                                     std::vector<float>& values, std::vector<int>& positions) const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock lock(mutex_);
     auto* seq = find_sequence(id);
     if (!seq) return Status::ERROR_SEQUENCE_NOT_FOUND;
     if (layer < 0 || layer >= config_.num_layers || config_.dtype == DataType::INT8 || !seq->complete())
@@ -315,16 +341,18 @@ Status KVCacheManager::export_layer(SequenceId id, int layer, std::vector<float>
 }
 
 int KVCacheManager::num_sequences() const {
-    std::lock_guard<std::mutex> lock(mutex_);
+    std::shared_lock lock(mutex_);
     return static_cast<int>(sequences_.size());
 }
 
 Sequence* KVCacheManager::find_sequence(SequenceId seq_id) {
+    if (offloaded_.count(seq_id.value)) return nullptr;
     auto it = sequences_.find(seq_id.value);
     return (it != sequences_.end()) ? it->second.get() : nullptr;
 }
 
 const Sequence* KVCacheManager::find_sequence(SequenceId seq_id) const {
+    if (offloaded_.count(seq_id.value)) return nullptr;
     auto it = sequences_.find(seq_id.value);
     return (it != sequences_.end()) ? it->second.get() : nullptr;
 }

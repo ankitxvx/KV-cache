@@ -12,9 +12,7 @@ void LRUEviction::on_token_accessed(SequenceId seq_id, int token_idx, float /*at
     auto it = state.token_iter.find(token_idx);
     if (it != state.token_iter.end()) {
         // Move to back (MRU position)
-        state.access_order.erase(it->second);
-        state.access_order.push_back(token_idx);
-        it->second = std::prev(state.access_order.end());
+        state.access_order.splice(state.access_order.end(), state.access_order, it->second);
     } else {
         // New token — add to back
         state.access_order.push_back(token_idx);

@@ -217,14 +217,8 @@ void handle_client(socket_t client,
 int main(int argc, char* argv[]) {
     using namespace kvcache;
 
-    // Default production config optimized for RTX 3050A + 24GB DDR5 + 512GB NVMe
     ProductionConfig config;
-
-    // Use smaller sizes for the server demo to avoid huge allocations
-    config.gpu_memory_bytes  = 512ULL * 1024 * 1024;   // 512MB GPU
-    config.cpu_memory_bytes  = 2ULL * 1024 * 1024 * 1024; // 2GB CPU
-    config.ssd_capacity_bytes = 0;  // Disable SSD for server demo
-    config.enable_ssd = false;
+    config.cpu_memory_bytes = 64ULL * 1024 * 1024;
     config.num_layers = 4;
     config.num_kv_heads = 4;
     config.head_dim = 64;
@@ -234,6 +228,15 @@ int main(int argc, char* argv[]) {
         config.server_port = std::atoi(argv[1]);
     }
 
+    if (argc > 2 && std::string(argv[2]) == "--gpu") {
+#ifdef KVCACHE_CUDA_ENABLED
+        config.enable_gpu = true;
+#else
+        std::cerr << "--gpu requires a CUDA build\n";
+        return 1;
+#endif
+    }
+    if (!config.enable_gpu) config.gpu_memory_bytes = 0;
     config.apply_logging();
 
     KVCACHE_LOG_INFO("server", "=== PageForge KV Cache Server ===");
@@ -265,7 +268,7 @@ int main(int argc, char* argv[]) {
 
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
-    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     addr.sin_port = htons(static_cast<uint16_t>(config.server_port));
 
     if (bind(server_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
