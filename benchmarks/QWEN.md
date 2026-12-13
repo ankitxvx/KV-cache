@@ -1,6 +1,6 @@
 # Qwen cache experiments
 
-The two questions are different. **How expensive is storing the next KV pair?** The append experiment isolates that operation. **Does changing the cache make generation faster?** The inference experiment includes attention and the rest of the model. See the [project walkthrough](../docs/INTERVIEW.md) for results and interpretation.
+The two questions are different. **How expensive is storing the next KV pair?** The append experiment isolates that operation. **Does changing the cache make generation faster?** The inference experiment includes attention and the rest of the model.
 
 ## Reproduce on Linux or WSL
 

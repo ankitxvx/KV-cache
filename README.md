@@ -4,7 +4,7 @@ PageForge is a C++17 prototype for experimenting with how an LLM runtime stores 
 
 ## Qwen GPU experiments
 
-[Interview guide and results](docs/INTERVIEW.md) · [Reproduction instructions](benchmarks/QWEN.md) · [Inference samples](benchmarks/results/qwen-inference/raw.csv) · [Append samples](benchmarks/results/qwen-append/raw.csv)
+[Reproduction instructions](benchmarks/QWEN.md) · [Inference samples](benchmarks/results/qwen-inference/raw.csv) · [Append samples](benchmarks/results/qwen-append/raw.csv)
 
 The Qwen2.5-0.5B-Instruct experiment compares Hugging Face DynamicCache, a live-length StaticCache adapter and a PageForge slot map on a 4 GB RTX 3050 A Laptop GPU. The C++ block table plans the physical slots, PyTorch stores the FP16 data on CUDA, and the adapter gathers K/V for SDPA during decode. A separate update-only experiment uses Qwen-shaped tensors up to 32,768 positions. Full model runs cover prompts up to 4,096 tokens.
 
