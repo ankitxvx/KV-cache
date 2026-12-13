@@ -1,0 +1,155 @@
+{
+  "utc": "2026-12-13T15:53:53.392958+00:00",
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+  "gpu": "NVIDIA GeForce RTX 3050 A Laptop GPU",
+  "torch": "2.7.1+cu126",
+  "transformers": "4.53.3",
+  "cuda": "12.6",
+  "precision": "fp16",
+  "batch": 1,
+  "page_size": 16,
+  "warmups": 1,
+  "trials": 5,
+  "experiment": "append",
+  "timed_appends": 8,
+  "layers": 24,
+  "medians": {
+    "128": {
+      "dynamic": {
+        "append_ms_per_token": 1.0899787498601654,
+        "peak_mib": 1.5947265625,
+        "extra_peak_mib": 0.125
+      },
+      "static": {
+        "append_ms_per_token": 1.2224889997014543,
+        "peak_mib": 1.5634765625,
+        "extra_peak_mib": 0.0
+      },
+      "pageforge": {
+        "append_ms_per_token": 1.4512282500618312,
+        "peak_mib": 1.564453125,
+        "extra_peak_mib": 0.0
+      }
+    },
+    "512": {
+      "dynamic": {
+        "append_ms_per_token": 1.1953303746849997,
+        "peak_mib": 6.37890625,
+        "extra_peak_mib": 0.21875
+      },
+      "static": {
+        "append_ms_per_token": 1.0704673750296934,
+        "peak_mib": 6.25390625,
+        "extra_peak_mib": 0.0
+      },
+      "pageforge": {
+        "append_ms_per_token": 2.0787452504009707,
+        "peak_mib": 6.2578125,
+        "extra_peak_mib": 0.0
+      }
+    },
+    "1024": {
+      "dynamic": {
+        "append_ms_per_token": 1.2599859996953455,
+        "peak_mib": 12.7578125,
+        "extra_peak_mib": 0.34375
+      },
+      "static": {
+        "append_ms_per_token": 1.4143032499305264,
+        "peak_mib": 12.5078125,
+        "extra_peak_mib": 0.0
+      },
+      "pageforge": {
+        "append_ms_per_token": 1.1236312498112966,
+        "peak_mib": 12.515625,
+        "extra_peak_mib": 0.0
+      }
+    },
+    "2048": {
+      "dynamic": {
+        "append_ms_per_token": 1.6784836248007196,
+        "peak_mib": 25.515625,
+        "extra_peak_mib": 0.59375
+      },
+      "static": {
+        "append_ms_per_token": 0.9440508752049936,
+        "peak_mib": 25.015625,
+        "extra_peak_mib": 0.0
+      },
+      "pageforge": {
+        "append_ms_per_token": 1.0481221252121031,
+        "peak_mib": 25.03125,
+        "extra_peak_mib": 0.0
+      }
+    },
+    "4096": {
+      "dynamic": {
+        "append_ms_per_token": 1.6892261251086893,
+        "peak_mib": 51.03125,
+        "extra_peak_mib": 1.09375
+      },
+      "static": {
+        "append_ms_per_token": 0.8960468749137362,
+        "peak_mib": 50.03125,
+        "extra_peak_mib": 0.0
+      },
+      "pageforge": {
+        "append_ms_per_token": 1.6988532502182352,
+        "peak_mib": 50.0625,
+        "extra_peak_mib": 0.0
+      }
+    },
+    "8192": {
+      "dynamic": {
+        "append_ms_per_token": 2.9924268746981397,
+        "peak_mib": 102.06982421875,
+        "extra_peak_mib": 2.00732421875
+      },
+      "static": {
+        "append_ms_per_token": 0.9354388748761266,
+        "peak_mib": 100.0625,
+        "extra_peak_mib": 0.0
+      },
+      "pageforge": {
+        "append_ms_per_token": 1.2336967502051266,
+        "peak_mib": 100.125,
+        "extra_peak_mib": 0.0
+      }
+    },
+    "16384": {
+      "dynamic": {
+        "append_ms_per_token": 5.747782250182354,
+        "peak_mib": 204.1318359375,
+        "extra_peak_mib": 4.0068359375
+      },
+      "static": {
+        "append_ms_per_token": 1.1225803750676278,
+        "peak_mib": 200.125,
+        "extra_peak_mib": 0.0
+      },
+      "pageforge": {
+        "append_ms_per_token": 2.590134125057375,
+        "peak_mib": 200.25,
+        "extra_peak_mib": 0.0
+      }
+    },
+    "32768": {
+      "dynamic": {
+        "append_ms_per_token": 11.217566875075136,
+        "peak_mib": 408.25,
+        "extra_peak_mib": 8.09375
+      },
+      "static": {
+        "append_ms_per_token": 1.0373168752266793,
+        "peak_mib": 400.25,
+        "extra_peak_mib": 0.0
+      },
+      "pageforge": {
+        "append_ms_per_token": 1.1894387503161852,
+        "peak_mib": 400.5,
+        "extra_peak_mib": 0.0
+      }
+    }
+  }
+}

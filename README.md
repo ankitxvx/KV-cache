@@ -2,6 +2,14 @@
 
 PageForge is a C++17 prototype for experimenting with how an LLM runtime stores and reuses attention key/value tensors. Its tiered-storage experiments are inspired by Mooncake. The main runnable path is a CPU-backed, paged cache that can append and read KV data, fork sequences with copy-on-write, and reuse cached token prefixes. The standalone bench_llm target runs real TinyStories weights on CPU. The CLI and cache microbenchmarks use synthetic data.
 
+## Qwen GPU experiments
+
+[Interview guide and results](docs/INTERVIEW.md) · [Reproduction instructions](benchmarks/QWEN.md) · [Inference samples](benchmarks/results/qwen-inference/raw.csv) · [Append samples](benchmarks/results/qwen-append/raw.csv)
+
+The Qwen2.5-0.5B-Instruct experiment compares Hugging Face DynamicCache, a live-length StaticCache adapter and a PageForge slot map on a 4 GB RTX 3050 A Laptop GPU. The C++ block table plans the physical slots, PyTorch stores the FP16 data on CUDA, and the adapter gathers K/V for SDPA during decode. A separate update-only experiment uses Qwen-shaped tensors up to 32,768 positions. Full model runs cover prompts up to 4,096 tokens.
+
+The 32K-position append microbenchmark measured 11.22 ms per position for dynamic concatenation, 1.04 ms for static writes and 1.19 ms for PageForge. At a 4,096-token prompt, full Qwen decode reached 20.31, 19.65 and 19.87 tokens/s respectively. The results demonstrate faster isolated writes at long histories without a consistent generation speedup.
+
 ## What is implemented
 
 | Area | Current implementation |

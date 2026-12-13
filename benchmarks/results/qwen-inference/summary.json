@@ -1,0 +1,120 @@
+{
+  "utc": "2026-12-13T15:48:49.477210+00:00",
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+  "gpu": "NVIDIA GeForce RTX 3050 A Laptop GPU",
+  "torch": "2.7.1+cu126",
+  "transformers": "4.53.3",
+  "cuda": "12.6",
+  "precision": "fp16",
+  "batch": 1,
+  "page_size": 16,
+  "warmups": 1,
+  "trials": 5,
+  "experiment": "inference",
+  "output_tokens": 64,
+  "attention": "sdpa",
+  "static": "StaticCache with live-length views",
+  "medians": {
+    "128": {
+      "dynamic": {
+        "ttft_ms": 60.00991900145891,
+        "decode_tokens_s": 19.60943982049445,
+        "tpot_ms": 50.99584736504651,
+        "peak_mib": 963.3525390625
+      },
+      "static": {
+        "ttft_ms": 56.42440899828216,
+        "decode_tokens_s": 19.57607420300884,
+        "tpot_ms": 51.082765095276365,
+        "peak_mib": 964.1025390625
+      },
+      "pageforge": {
+        "ttft_ms": 44.53023700261838,
+        "decode_tokens_s": 19.860907025373425,
+        "tpot_ms": 50.350167730126515,
+        "peak_mib": 964.38525390625
+      }
+    },
+    "512": {
+      "dynamic": {
+        "ttft_ms": 57.63604100138764,
+        "decode_tokens_s": 19.63991159813246,
+        "tpot_ms": 50.91672612696938,
+        "peak_mib": 980.91796875
+      },
+      "static": {
+        "ttft_ms": 50.3729240008397,
+        "decode_tokens_s": 18.536764808632025,
+        "tpot_ms": 53.94684619045981,
+        "peak_mib": 981.66796875
+      },
+      "pageforge": {
+        "ttft_ms": 61.561697999422904,
+        "decode_tokens_s": 19.539334005703097,
+        "tpot_ms": 51.178817031743364,
+        "peak_mib": 981.67236328125
+      }
+    },
+    "1024": {
+      "dynamic": {
+        "ttft_ms": 92.4107989994809,
+        "decode_tokens_s": 19.32218628065414,
+        "tpot_ms": 51.75397780950002,
+        "peak_mib": 1005.015625
+      },
+      "static": {
+        "ttft_ms": 83.0095050005184,
+        "decode_tokens_s": 19.672516274283332,
+        "tpot_ms": 50.832338174615636,
+        "peak_mib": 1005.765625
+      },
+      "pageforge": {
+        "ttft_ms": 106.57272399839712,
+        "decode_tokens_s": 17.95646894806087,
+        "tpot_ms": 55.690236365095075,
+        "peak_mib": 1005.77392578125
+      }
+    },
+    "2048": {
+      "dynamic": {
+        "ttft_ms": 169.3699210009072,
+        "decode_tokens_s": 18.58580345388469,
+        "tpot_ms": 53.804507428544134,
+        "peak_mib": 1052.7734375
+      },
+      "static": {
+        "ttft_ms": 167.76971199942636,
+        "decode_tokens_s": 18.28442165986038,
+        "tpot_ms": 54.69136615872793,
+        "peak_mib": 1053.5234375
+      },
+      "pageforge": {
+        "ttft_ms": 166.63344400149072,
+        "decode_tokens_s": 18.908725758625913,
+        "tpot_ms": 52.88563665078347,
+        "peak_mib": 1053.53955078125
+      }
+    },
+    "4096": {
+      "dynamic": {
+        "ttft_ms": 371.89035799747217,
+        "decode_tokens_s": 20.3117546633739,
+        "tpot_ms": 49.2325757460628,
+        "peak_mib": 1148.0703125
+      },
+      "static": {
+        "ttft_ms": 366.0162899977877,
+        "decode_tokens_s": 19.654910775956736,
+        "tpot_ms": 50.877870238071495,
+        "peak_mib": 1150.0078125
+      },
+      "pageforge": {
+        "ttft_ms": 381.91589399866643,
+        "decode_tokens_s": 19.872514595115845,
+        "tpot_ms": 50.320758111093525,
+        "peak_mib": 1148.85205078125
+      }
+    }
+  }
+}

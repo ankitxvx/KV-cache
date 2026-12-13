@@ -2,3 +2,6 @@ practice/
 build-local/
 out/
 .vscode/
+.venv/
+__pycache__/
+*.py[cod]
